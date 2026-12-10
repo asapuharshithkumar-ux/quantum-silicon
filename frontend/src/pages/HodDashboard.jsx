@@ -1,41 +1,49 @@
 import { useEffect, useState } from "react";
 import { apiRequest } from "../lib/api";
 
+const LETTERS = ["A", "B", "C", "D"];
+
 export default function HodDashboard() {
-  const [tab, setTab] = useState("doubts");
-  const [modules, setModules] = useState([]);
+  const [activeTab, setActiveTab] = useState("doubts");
   const [doubts, setDoubts] = useState([]);
   const [questions, setQuestions] = useState([]);
   const [scores, setScores] = useState([]);
-  const [replyText, setReplyText] = useState({});
-  const [newQ, setNewQ] = useState({
-    module_id: "",
-    question_text: "",
-    opt0: "",
-    opt1: "",
-    opt2: "",
-    opt3: "",
-    correct_option_index: 0,
-  });
+  const [modules, setModules] = useState([]);
+  const [replyDrafts, setReplyDrafts] = useState({});
+  const [sendingReplyId, setSendingReplyId] = useState(null);
+  const [togglingQId, setTogglingQId] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // New question form state
+  const [newModId, setNewModId] = useState("");
+  const [newQuestionText, setNewQuestionText] = useState("");
+  const [newOpts, setNewOpts] = useState(["", "", "", ""]);
+  const [newCorrectIdx, setNewCorrectIdx] = useState(0);
+  const [creatingQ, setCreatingQ] = useState(false);
 
   async function loadDashboard() {
     try {
-      const [mods, dList, qList, sList] = await Promise.all([
-        apiRequest("/modules/"),
-        apiRequest("/hod/doubts"),
-        apiRequest("/hod/questions"),
-        apiRequest("/hod/scores"),
-      ]);
+      setLoading(true);
+      setError("");
+      const data = await apiRequest("/hod/dashboard");
+      setDoubts(data.doubts || []);
+      setQuestions(data.questions || []);
+      setScores(data.scores || []);
+      const mods = data.modules || [];
       setModules(mods);
-      if (mods.length > 0 && !newQ.module_id) {
-        setNewQ((prev) => ({ ...prev, module_id: mods[0].id }));
+      if (mods.length > 0 && !newModId) {
+        setNewModId(String(mods[0].id));
       }
-      setDoubts(dList);
-      setQuestions(qList);
-      setScores(sList);
     } catch (err) {
-      setError(err.message);
+      const msg = err?.message || "Failed to fetch";
+      setError(
+        msg.toLowerCase().includes("failed to fetch")
+          ? "Cannot reach backend at http://localhost:8000 — start Uvicorn in PowerShell and disable Brave Shields for localhost."
+          : msg
+      );
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -43,210 +51,437 @@ export default function HodDashboard() {
     loadDashboard();
   }, []);
 
-  async function handleReply(doubtId) {
-    const text = replyText[doubtId];
-    if (!text || !text.trim()) return;
+  async function handleSendReply(doubtId) {
+    const text = (replyDrafts[doubtId] || "").trim();
+    if (!text) return;
+
     try {
+      setSendingReplyId(doubtId);
+      setError("");
       await apiRequest(`/hod/doubts/${doubtId}/reply`, {
         method: "POST",
-        body: JSON.stringify({ reply: text.trim() }),
+        body: JSON.stringify({ reply: text }),
       });
-      setReplyText((prev) => ({ ...prev, [doubtId]: "" }));
-      await loadDashboard();
+
+      setDoubts((prev) =>
+        prev.map((d) =>
+          String(d.id) === String(doubtId)
+            ? { ...d, hod_reply: text, is_escalated: false }
+            : d
+        )
+      );
+      setReplyDrafts((prev) => ({ ...prev, [doubtId]: "" }));
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Failed to send HOD reply.");
+    } finally {
+      setSendingReplyId(null);
     }
   }
 
-  async function handleToggleApproval(q) {
+  async function handleToggleApproval(qId, currentApproved) {
     try {
-      await apiRequest(`/hod/questions/${q.id}/approve`, {
-        method: "PATCH",
-        body: JSON.stringify({ is_approved: !q.is_approved }),
+      setTogglingQId(qId);
+      const res = await apiRequest(`/hod/questions/${qId}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ is_approved: !currentApproved }),
       });
-      await loadDashboard();
+      setQuestions((prev) =>
+        prev.map((q) =>
+          String(q.id) === String(qId) ? { ...q, is_approved: res.is_approved } : q
+        )
+      );
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Failed to update question approval.");
+    } finally {
+      setTogglingQId(null);
     }
   }
 
-  async function handleCreateQuestion(e) {
+  async function handleAddQuestion(e) {
     e.preventDefault();
+    if (!newQuestionText.trim() || newOpts.some((o) => !o.trim())) return;
+
     try {
+      setCreatingQ(true);
+      setError("");
       await apiRequest("/hod/questions", {
         method: "POST",
         body: JSON.stringify({
-          module_id: newQ.module_id,
-          question_text: newQ.question_text,
-          options: [newQ.opt0, newQ.opt1, newQ.opt2, newQ.opt3],
-          correct_option_index: Number(newQ.correct_option_index),
-          is_approved: true,
+          module_id: newModId,
+          question_text: newQuestionText.trim(),
+          options: newOpts.map((o) => o.trim()),
+          correct_option_index: Number(newCorrectIdx),
         }),
       });
-      setNewQ((prev) => ({ ...prev, question_text: "", opt0: "", opt1: "", opt2: "", opt3: "" }));
+      setNewQuestionText("");
+      setNewOpts(["", "", "", ""]);
+      setNewCorrectIdx(0);
       await loadDashboard();
     } catch (err) {
-      setError(err.message);
+      setError(err.message || "Could not add question.");
+    } finally {
+      setCreatingQ(false);
     }
   }
 
+  const escalatedCount = doubts.filter((d) => d.is_escalated).length;
+
   return (
     <div className="container">
-      <h2>HOD Dashboard</h2>
-      {error && <p className="error-text">{error}</p>}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "18px",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
+        <div>
+          <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308", letterSpacing: "0.8px" }}>
+            FACULTY &amp; HOD CONTROL PANEL • DEPT. OF ECE
+          </span>
+          <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>HOD Dashboard</h2>
+        </div>
 
-      <div style={{ display: "flex", gap: "10px", marginBottom: "20px" }}>
-        <button className={`btn ${tab === "doubts" ? "" : "btn-secondary"}`} onClick={() => setTab("doubts")}>
-          Student Doubts ({doubts.filter((d) => d.status === "escalated").length} Escalated)
+        <button type="button" className="btn btn-secondary" onClick={loadDashboard}>
+          Refresh Data
         </button>
-        <button className={`btn ${tab === "questions" ? "" : "btn-secondary"}`} onClick={() => setTab("questions")}>
+      </div>
+
+      {error && <div className="error-text">{error}</div>}
+
+      {/* Navigation Tabs */}
+      <div style={{ display: "flex", gap: "10px", marginBottom: "22px", flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className={`btn ${activeTab === "doubts" ? "" : "btn-secondary"}`}
+          onClick={() => setActiveTab("doubts")}
+        >
+          Student Doubts ({escalatedCount} Escalated / {doubts.length} Total)
+        </button>
+        <button
+          type="button"
+          className={`btn ${activeTab === "questions" ? "" : "btn-secondary"}`}
+          onClick={() => setActiveTab("questions")}
+        >
           Quiz Questions ({questions.length})
         </button>
-        <button className={`btn ${tab === "scores" ? "" : "btn-secondary"}`} onClick={() => setTab("scores")}>
+        <button
+          type="button"
+          className={`btn ${activeTab === "scores" ? "" : "btn-secondary"}`}
+          onClick={() => setActiveTab("scores")}
+        >
           Student Scores ({scores.length})
         </button>
       </div>
 
-      {tab === "doubts" &&
-        doubts.map((d) => (
-          <div key={d.id} className="card">
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <strong>
-                {d.profiles?.full_name} ({d.profiles?.roll_number || "Student"}) — {d.modules?.title}
-              </strong>
-              <span
-                className={`badge ${
-                  d.status === "hod_replied"
-                    ? "badge-green"
-                    : d.status === "escalated"
-                    ? "badge-amber"
-                    : ""
-                }`}
-              >
-                {d.status}
-              </span>
-            </div>
-
-            <p><strong>Student Question:</strong> {d.question}</p>
-            <p style={{ color: "#475569" }}><strong>AI Answer:</strong> {d.ai_answer}</p>
-
-           {d.hod_reply && (
-  <div style={{ background: "rgba(22, 163, 74, 0.16)", border: "1px solid rgba(74, 222, 128, 0.35)", color: "#dcfce7", padding: "12px", borderRadius: "8px", marginBottom: "12px" }}>
-    <strong style={{ color: "#86efac" }}>Your Reply:</strong> {d.hod_reply}
-  </div>
-)}
-
-            <textarea
-              className="textarea"
-              rows={2}
-              placeholder="Write HOD reply to student..."
-              value={replyText[d.id] || ""}
-              onChange={(e) => setReplyText((prev) => ({ ...prev, [d.id]: e.target.value }))}
-            />
-            <button className="btn" onClick={() => handleReply(d.id)}>
-              Send Reply
-            </button>
-          </div>
-        ))}
-
-      {tab === "questions" && (
-        <>
-          <div className="card">
-            <h3 style={{ marginTop: 0 }}>Add Approved Quiz Question</h3>
-            <form onSubmit={handleCreateQuestion}>
-              <label>Module</label>
-              <select
-                className="select"
-                value={newQ.module_id}
-                onChange={(e) => setNewQ({ ...newQ, module_id: e.target.value })}
-              >
-                {modules.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.title}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                className="input"
-                placeholder="Question text"
-                value={newQ.question_text}
-                onChange={(e) => setNewQ({ ...newQ, question_text: e.target.value })}
-                required
-              />
-              <input className="input" placeholder="Option 1" value={newQ.opt0} onChange={(e) => setNewQ({ ...newQ, opt0: e.target.value })} required />
-              <input className="input" placeholder="Option 2" value={newQ.opt1} onChange={(e) => setNewQ({ ...newQ, opt1: e.target.value })} required />
-              <input className="input" placeholder="Option 3" value={newQ.opt2} onChange={(e) => setNewQ({ ...newQ, opt2: e.target.value })} required />
-              <input className="input" placeholder="Option 4" value={newQ.opt3} onChange={(e) => setNewQ({ ...newQ, opt3: e.target.value })} required />
-
-              <label>Correct Option</label>
-              <select
-                className="select"
-                value={newQ.correct_option_index}
-                onChange={(e) => setNewQ({ ...newQ, correct_option_index: Number(e.target.value) })}
-              >
-                <option value={0}>Option 1</option>
-                <option value={1}>Option 2</option>
-                <option value={2}>Option 3</option>
-                <option value={3}>Option 4</option>
-              </select>
-
-              <button className="btn btn-success" type="submit">
-                Save Question
-              </button>
-            </form>
-          </div>
-
-          {questions.map((q) => (
-            <div key={q.id} className="card">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong>{q.question_text}</strong>
-                <button
-                  className={`btn ${q.is_approved ? "btn-success" : "btn-secondary"}`}
-                  onClick={() => handleToggleApproval(q)}
-                >
-                  {q.is_approved ? "Approved ✓" : "Approve Question"}
-                </button>
-              </div>
-              <ul>
-                {q.options.map((o, i) => (
-                  <li key={i} style={{ fontWeight: i === q.correct_option_index ? 700 : 400 }}>
-                    {o} {i === q.correct_option_index ? "(Correct)" : ""}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </>
-      )}
-
-      {tab === "scores" && (
-        <div className="card">
-          <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid #cbd5e1" }}>
-                <th style={{ padding: "8px" }}>Roll Number</th>
-                <th style={{ padding: "8px" }}>Student</th>
-                <th style={{ padding: "8px" }}>Module</th>
-                <th style={{ padding: "8px" }}>Score</th>
-                <th style={{ padding: "8px" }}>Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {scores.map((s) => (
-                <tr key={s.id} style={{ borderBottom: "1px solid #e2e8f0" }}>
-                  <td style={{ padding: "8px" }}>{s.profiles?.roll_number || "-"}</td>
-                  <td style={{ padding: "8px" }}>{s.profiles?.full_name}</td>
-                  <td style={{ padding: "8px" }}>{s.modules?.title}</td>
-                  <td style={{ padding: "8px" }}>
-                    <strong>{s.score} / {s.total_questions}</strong>
-                  </td>
-                  <td style={{ padding: "8px" }}>{new Date(s.submitted_at).toLocaleDateString()}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {loading ? (
+        <div className="card" style={{ color: "#eab308" }}>
+          Loading HOD dashboard records...
         </div>
+      ) : (
+        <>
+          {/* TAB 1: STUDENT DOUBTS & HOD REPLIES */}
+          {activeTab === "doubts" && (
+            <div>
+              {doubts.length === 0 ? (
+                <div className="card" style={{ color: "#a1a1aa" }}>
+                  No student doubts submitted yet. When students ask questions in the{" "}
+                  <strong style={{ color: "#eab308" }}>AI Help Desk</strong> or escalate a doubt,
+                  they appear here for your reply.
+                </div>
+              ) : (
+                doubts.map((d) => (
+                  <div key={d.id} className="card">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "10px",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                      }}
+                    >
+                      <div>
+                        <strong style={{ color: "#ffffff" }}>{d.student_name}</strong>
+                        {d.roll_number && (
+                          <span style={{ color: "#a1a1aa", fontSize: "13px" }}>
+                            {" "}
+                            • {d.roll_number}
+                          </span>
+                        )}
+                        <span style={{ color: "#eab308", fontSize: "13px" }}>
+                          {" "}
+                          • {d.module_title}
+                        </span>
+                      </div>
+
+                      <span
+                        className={`badge ${
+                          d.hod_reply
+                            ? "badge-green"
+                            : d.is_escalated
+                            ? "badge-amber"
+                            : "badge-green"
+                        }`}
+                      >
+                        {d.hod_reply
+                          ? "HOD Replied ✓"
+                          : d.is_escalated
+                          ? "Escalated to HOD"
+                          : "Answered by AI"}
+                      </span>
+                    </div>
+
+                    <p style={{ color: "#ffffff", fontWeight: 600, margin: "8px 0" }}>
+                      Q: {d.question}
+                    </p>
+
+                    {d.ai_answer && (
+                      <div
+                        style={{
+                          padding: "10px 14px",
+                          borderRadius: "8px",
+                          background: "#09090b",
+                          border: "1px solid #27272a",
+                          color: "#d4d4d8",
+                          fontSize: "14px",
+                          marginBottom: "12px",
+                        }}
+                      >
+                        <strong style={{ color: "#eab308" }}>AI Response:</strong> {d.ai_answer}
+                      </div>
+                    )}
+
+                    {d.hod_reply && (
+                      <div
+                        style={{
+                          padding: "10px 14px",
+                          borderRadius: "8px",
+                          background: "rgba(22, 163, 74, 0.14)",
+                          border: "1px solid rgba(74, 222, 128, 0.35)",
+                          color: "#86efac",
+                          fontSize: "14px",
+                          marginBottom: "12px",
+                        }}
+                      >
+                        <strong>HOD Reply:</strong> {d.hod_reply}
+                      </div>
+                    )}
+
+                    {/* HOD Reply Input */}
+                    <div style={{ display: "flex", gap: "10px", marginTop: "10px" }}>
+                      <input
+                        type="text"
+                        placeholder={
+                          d.hod_reply
+                            ? "Update your HOD reply..."
+                            : "Write official HOD reply to student..."
+                        }
+                        value={replyDrafts[d.id] || ""}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({
+                            ...prev,
+                            [d.id]: e.target.value,
+                          }))
+                        }
+                        style={{ flex: 1, marginBottom: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-success"
+                        disabled={sendingReplyId === d.id || !(replyDrafts[d.id] || "").trim()}
+                        onClick={() => handleSendReply(d.id)}
+                      >
+                        {sendingReplyId === d.id ? "Sending..." : "Send Reply"}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: QUIZ QUESTIONS BANK & APPROVAL */}
+          {activeTab === "questions" && (
+            <div>
+              {/* Add New Quiz Question Form */}
+              <form onSubmit={handleAddQuestion} className="card">
+                <h3 style={{ marginTop: 0, color: "#eab308", fontSize: "17px" }}>
+                  + Add Approved Quiz Question
+                </h3>
+                <div style={{ display: "grid", gap: "12px" }}>
+                  <select
+                    value={newModId}
+                    onChange={(e) => setNewModId(e.target.value)}
+                    required
+                  >
+                    {modules.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.title}
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="text"
+                    placeholder="Enter MCQ question text..."
+                    value={newQuestionText}
+                    onChange={(e) => setNewQuestionText(e.target.value)}
+                    required
+                  />
+
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                    {LETTERS.map((letter, idx) => (
+                      <input
+                        key={letter}
+                        type="text"
+                        placeholder={`Option ${letter}`}
+                        value={newOpts[idx]}
+                        onChange={(e) => {
+                          const next = [...newOpts];
+                          next[idx] = e.target.value;
+                          setNewOpts(next);
+                        }}
+                        required
+                      />
+                    ))}
+                  </div>
+
+                  <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+                    <label style={{ color: "#d4d4d8", fontSize: "14px" }}>
+                      Correct Option:
+                    </label>
+                    <select
+                      value={newCorrectIdx}
+                      onChange={(e) => setNewCorrectIdx(Number(e.target.value))}
+                      style={{ width: "120px", marginBottom: 0 }}
+                    >
+                      {LETTERS.map((letter, idx) => (
+                        <option key={letter} value={idx}>
+                          Option {letter}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button type="submit" className="btn btn-success" disabled={creatingQ}>
+                      {creatingQ ? "Saving..." : "Save Question"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {questions.length === 0 ? (
+                <div className="card" style={{ color: "#a1a1aa" }}>
+                  No quiz questions found in Supabase.
+                </div>
+              ) : (
+                questions.map((q, idx) => (
+                  <div key={q.id} className="card">
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: "10px",
+                        gap: "10px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308" }}>
+                        Q{idx + 1} • {q.module_title}
+                      </span>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                        <span className={`badge ${q.is_approved ? "badge-green" : "badge-amber"}`}>
+                          {q.is_approved ? "Approved ✓" : "Pending Approval"}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: "6px 12px", fontSize: "12px" }}
+                          disabled={togglingQId === q.id}
+                          onClick={() => handleToggleApproval(q.id, q.is_approved)}
+                        >
+                          {q.is_approved ? "Unapprove" : "Approve"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p style={{ color: "#ffffff", fontWeight: 600, marginTop: 0 }}>
+                      {q.question_text}
+                    </p>
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                      {(q.options || []).map((optText, optIdx) => {
+                        const letter = LETTERS[optIdx];
+                        const isCorrect = letter === q.correct_option;
+                        return (
+                          <div
+                            key={letter}
+                            style={{
+                              padding: "8px 12px",
+                              borderRadius: "6px",
+                              fontSize: "14px",
+                              background: isCorrect ? "rgba(22, 163, 74, 0.16)" : "#09090b",
+                              border: isCorrect
+                                ? "1px solid rgba(74, 222, 128, 0.4)"
+                                : "1px solid #27272a",
+                              color: isCorrect ? "#86efac" : "#d4d4d8",
+                            }}
+                          >
+                            <strong>{letter}.</strong> {optText} {isCorrect ? "✓" : ""}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: STUDENT SCORES */}
+          {activeTab === "scores" && (
+            <div className="card" style={{ overflowX: "auto" }}>
+              {scores.length === 0 ? (
+                <div style={{ color: "#a1a1aa" }}>No student quiz attempts recorded yet.</div>
+              ) : (
+                <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                  <thead>
+                    <tr style={{ borderBottom: "1px solid #3f3f46", color: "#eab308", fontSize: "13px" }}>
+                      <th style={{ padding: "10px" }}>Student</th>
+                      <th style={{ padding: "10px" }}>Roll No</th>
+                      <th style={{ padding: "10px" }}>Module</th>
+                      <th style={{ padding: "10px" }}>Score</th>
+                      <th style={{ padding: "10px" }}>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scores.map((s) => (
+                      <tr key={s.id} style={{ borderBottom: "1px solid #27272a", fontSize: "14px" }}>
+                        <td style={{ padding: "10px", color: "#ffffff" }}>{s.student_name}</td>
+                        <td style={{ padding: "10px", color: "#a1a1aa" }}>{s.roll_number || "—"}</td>
+                        <td style={{ padding: "10px", color: "#d4d4d8" }}>{s.module_title}</td>
+                        <td style={{ padding: "10px", color: "#ffffff", fontWeight: 600 }}>
+                          {s.score}/{s.total_questions} ({s.percentage}%)
+                        </td>
+                        <td style={{ padding: "10px" }}>
+                          <span className={`badge ${s.passed ? "badge-green" : "badge-amber"}`}>
+                            {s.passed ? "Certified ✓" : "Below 80%"}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
