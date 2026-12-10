@@ -1,7 +1,9 @@
 import { useEffect, useState, useCallback } from "react";
-import { BrowserRouter, Routes, Route, Navigate, Link } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
 import { supabase } from "./lib/supabase";
 import { apiRequest } from "./lib/api";
+import Home from "./pages/Home";
+import { LearnPage, CommunityPage, InstitutionsPage, AboutPage } from "./pages/PublicPages";
 import Login from "./pages/Login";
 import Modules from "./pages/Modules";
 import Lesson from "./pages/Lesson";
@@ -9,9 +11,79 @@ import Quiz from "./pages/Quiz";
 import HelpDesk from "./pages/HelpDesk";
 import HodDashboard from "./pages/HodDashboard";
 
+function AppNavbar({ profile, onLogout }) {
+  const location = useLocation();
+  const isActive = (path) => (location.pathname.startsWith(path) ? "nav-link active" : "nav-link");
+
+  return (
+    <nav className="navbar">
+      <div className="nav-left">
+        <Link to="/" className="nav-brand">
+          <span className="nav-logo-badge">QS</span>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "15px", lineHeight: 1.1 }}>Quantum Silicon</div>
+            <div style={{ fontSize: "11px", color: "#94a3b8" }}>NEC • Dept. of ECE</div>
+          </div>
+        </Link>
+
+        <div className="nav-links">
+          <Link to="/" className="nav-link">
+            Home
+          </Link>
+          {profile.role === "hod" ? (
+            <>
+              <Link to="/hod" className={isActive("/hod")}>
+                HOD Dashboard
+              </Link>
+              <Link to="/modules" className={isActive("/modules")}>
+                Course Modules
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link to="/modules" className={isActive("/modules")}>
+                Course Modules
+              </Link>
+              <Link to="/help-desk" className={isActive("/help-desk")}>
+                AI Help Desk
+              </Link>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="nav-right">
+        <div className="user-pill">
+          <span>{profile.full_name}</span>
+          <span
+            style={{
+              background: "#eab308",
+              padding: "2px 8px",
+              borderRadius: "999px",
+              fontSize: "11px",
+              fontWeight: 700,
+              color: "#121212",
+            }}
+          >
+            {profile.role.toUpperCase()}
+          </span>
+        </div>
+        <button
+          className="btn btn-secondary"
+          style={{ padding: "7px 14px", fontSize: "13px" }}
+          onClick={onLogout}
+        >
+          Sign Out
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 export default function App() {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState("");
 
   const fetchProfile = useCallback(async () => {
     const {
@@ -25,9 +97,11 @@ export default function App() {
     }
 
     try {
+      setAuthError("");
       const me = await apiRequest("/me");
       setProfile(me);
-    } catch {
+    } catch (err) {
+      setAuthError(err.message || "Unable to reach backend server");
       setProfile(null);
     } finally {
       setLoading(false);
@@ -49,81 +123,111 @@ export default function App() {
     setProfile(null);
   }
 
-  if (loading) return <div className="container">Loading Quantum Silicon...</div>;
+  if (loading) {
+    return (
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh", background: "#121212", color: "#eab308" }}>
+        Loading Quantum Silicon...
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>
-      {profile && (
-        <nav className="navbar">
-          <div>
-            <strong style={{ marginRight: "24px", color: "#38bdf8" }}>Quantum Silicon</strong>
-            {profile.role === "hod" ? (
-              <>
-                <Link to="/hod">HOD Dashboard</Link>
-                <Link to="/modules">Preview Modules</Link>
-              </>
-            ) : (
-              <>
-                <Link to="/modules">Modules</Link>
-                <Link to="/help-desk">AI Help Desk</Link>
-              </>
-            )}
-          </div>
-
-          <div>
-            <span style={{ marginRight: "14px", fontSize: "14px", color: "#cbd5e1" }}>
-              {profile.full_name} ({profile.role.toUpperCase()})
-            </span>
-            <button className="btn btn-secondary" onClick={handleLogout}>
-              Logout
-            </button>
-          </div>
-        </nav>
-      )}
-
       <Routes>
+        <Route path="/" element={<Home profile={profile} />} />
+        <Route path="/learn" element={<LearnPage profile={profile} />} />
+        <Route path="/community" element={<CommunityPage profile={profile} />} />
+        <Route path="/institutions" element={<InstitutionsPage profile={profile} />} />
+        <Route path="/about" element={<AboutPage profile={profile} />} />
+
         <Route
           path="/login"
           element={
             profile ? (
               <Navigate to={profile.role === "hod" ? "/hod" : "/modules"} replace />
             ) : (
-              <Login onLoginSuccess={fetchProfile} />
+              <Login onLoginSuccess={fetchProfile} errorMessage={authError} defaultMode="signin" />
+            )
+          }
+        />
+        <Route
+          path="/register"
+          element={
+            profile ? (
+              <Navigate to={profile.role === "hod" ? "/hod" : "/modules"} replace />
+            ) : (
+              <Login onLoginSuccess={fetchProfile} errorMessage={authError} defaultMode="register" />
             )
           }
         />
 
         <Route
           path="/modules"
-          element={profile ? <Modules /> : <Navigate to="/login" replace />}
+          element={
+            profile ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <Modules profile={profile} />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
         />
         <Route
           path="/modules/:moduleId"
-          element={profile ? <Lesson /> : <Navigate to="/login" replace />}
+          element={
+            profile ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <Lesson />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
         />
         <Route
           path="/modules/:moduleId/quiz"
-          element={profile ? <Quiz /> : <Navigate to="/login" replace />}
+          element={
+            profile ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <Quiz profile={profile} />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
         />
         <Route
           path="/help-desk"
-          element={profile ? <HelpDesk /> : <Navigate to="/login" replace />}
+          element={
+            profile ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <HelpDesk />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
         />
         <Route
           path="/hod"
           element={
-            profile?.role === "hod" ? <HodDashboard /> : <Navigate to="/login" replace />
+            profile?.role === "hod" ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <HodDashboard />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
           }
         />
-        <Route
-          path="*"
-          element={
-            <Navigate
-              to={profile ? (profile.role === "hod" ? "/hod" : "/modules") : "/login"}
-              replace
-            />
-          }
-        />
+
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );

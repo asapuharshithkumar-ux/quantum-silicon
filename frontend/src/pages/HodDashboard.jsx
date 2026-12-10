@@ -130,11 +130,11 @@ export default function HodDashboard() {
             <p><strong>Student Question:</strong> {d.question}</p>
             <p style={{ color: "#475569" }}><strong>AI Answer:</strong> {d.ai_answer}</p>
 
-            {d.hod_reply && (
-              <div style={{ background: "#f0fdf4", padding: "10px", borderRadius: "6px", marginBottom: "10px" }}>
-                <strong>Your Reply:</strong> {d.hod_reply}
-              </div>
-            )}
+           {d.hod_reply && (
+  <div style={{ background: "rgba(22, 163, 74, 0.16)", border: "1px solid rgba(74, 222, 128, 0.35)", color: "#dcfce7", padding: "12px", borderRadius: "8px", marginBottom: "12px" }}>
+    <strong style={{ color: "#86efac" }}>Your Reply:</strong> {d.hod_reply}
+  </div>
+)}
 
             <textarea
               className="textarea"

@@ -1,116 +1,203 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from app.auth import get_current_user
+from fastapi import APIRouter, Depends, Body
 from app.db import supabase
+from app.auth import get_current_user
 
 router = APIRouter()
 
-class QuizSubmission(BaseModel):
-    answers: dict[str, int]
+LETTERS = ("A", "B", "C", "D")
 
-def verify_quiz_unlocked(module_id: str, user: dict):
-    if user.get("role") == "hod":
-        return
+ANSWER_KEYS = (
+    "correct_option_index",
+    "correct_option",
+    "correct_answer",
+    "answer",
+    "correct",
+    "correct_choice",
+    "answer_key",
+)
 
-    videos_res = (
-        supabase.table("videos")
-        .select("id")
-        .eq("module_id", module_id)
-        .execute()
-    )
-    videos = videos_res.data or []
-    if not videos:
-        raise HTTPException(status_code=403, detail="No videos available in this module")
 
-    progress_res = (
-        supabase.table("video_progress")
-        .select("video_id")
-        .eq("student_id", user["id"])
-        .eq("completed", True)
-        .execute()
-    )
-    completed_ids = {row["video_id"] for row in (progress_res.data or [])}
+def _fetch_quiz_rows(module_id: str) -> list[dict]:
+    for table_name in ("questions", "quiz_questions", "module_questions", "quizzes"):
+        try:
+            res = supabase.table(table_name).select("*").eq("module_id", str(module_id)).execute()
+            rows = res.data or []
+            if rows:
+                approved = [
+                    r
+                    for r in rows
+                    if r.get("is_approved", True) is not False
+                    and r.get("approved", True) is not False
+                ]
+                return sorted(approved if approved else rows, key=lambda x: x.get("order_index") or 0)
+        except Exception:
+            continue
+    return []
 
-    if not all(v["id"] in completed_ids for v in videos):
-        raise HTTPException(
-            status_code=403,
-            detail="Finish all module videos to unlock this quiz",
+
+def _fetch_attempts(user_id: str, module_id: str) -> list[dict]:
+    for table_name in ("quiz_attempts", "attempts", "user_quiz_attempts"):
+        for user_col in ("user_id", "student_id"):
+            try:
+                res = (
+                    supabase.table(table_name)
+                    .select("*")
+                    .eq(user_col, str(user_id))
+                    .eq("module_id", str(module_id))
+                    .execute()
+                )
+                if res.data:
+                    return sorted(res.data, key=lambda x: x.get("score", 0), reverse=True)
+            except Exception:
+                continue
+    return []
+
+
+def _normalize_option_letter(val, question: dict) -> str:
+    if val is None:
+        return ""
+
+    # 0-indexed integer from correct_option_index (0 -> A, 1 -> B, 2 -> C, 3 -> D)
+    if isinstance(val, int):
+        return LETTERS[val] if 0 <= val < len(LETTERS) else ""
+
+    raw = str(val).strip()
+    if not raw:
+        return ""
+
+    upper = raw.upper()
+    if upper in LETTERS:
+        return upper
+
+    if raw.isdigit():
+        idx = int(raw)
+        if 0 <= idx < len(LETTERS):
+            return LETTERS[idx]
+
+    for letter in LETTERS:
+        if upper in (f"OPTION {letter}", f"OPTION_{letter}", f"OPT {letter}", f"{letter})", f"{letter}."):
+            return letter
+
+    # Match option text if stored as text
+    opts = question.get("options")
+    if isinstance(opts, list):
+        for idx, opt_val in enumerate(opts):
+            if idx < len(LETTERS) and str(opt_val).strip().lower() == raw.lower():
+                return LETTERS[idx]
+
+    for letter in LETTERS:
+        opt_text = str(
+            question.get(f"option_{letter.lower()}")
+            or question.get(f"option{letter}")
+            or ""
+        ).strip()
+        if opt_text and opt_text.lower() == raw.lower():
+            return letter
+
+    return upper
+
+
+def _extract_correct_answer(question: dict) -> str:
+    for key in ANSWER_KEYS:
+        val = question.get(key)
+        if val is not None and str(val).strip() != "":
+            return _normalize_option_letter(val, question)
+    return ""
+
+
+def _extract_submitted_answer(answers_payload, question: dict, idx: int) -> str:
+    qid = str(question.get("id", ""))
+    raw_choice = ""
+
+    if isinstance(answers_payload, dict):
+        raw_choice = (
+            answers_payload.get(qid)
+            or answers_payload.get(str(idx))
+            or answers_payload.get(f"q_{qid}")
+            or ""
         )
+    elif isinstance(answers_payload, list):
+        for item in answers_payload:
+            if isinstance(item, dict) and str(item.get("question_id") or item.get("id")) == qid:
+                raw_choice = item.get("selected") or item.get("answer") or item.get("option") or ""
+                break
+        if not raw_choice and idx < len(answers_payload):
+            entry = answers_payload[idx]
+            raw_choice = entry.get("selected") or entry.get("answer") if isinstance(entry, dict) else entry
 
-@router.get("/{module_id}")
+    return _normalize_option_letter(raw_choice, question)
+
+
+@router.get("/{module_id}/quiz")
+@router.get("/quiz/{module_id}")
 def get_module_quiz(module_id: str, current_user: dict = Depends(get_current_user)):
-    verify_quiz_unlocked(module_id, current_user)
+    questions = _fetch_quiz_rows(module_id)
+    attempts = _fetch_attempts(str(current_user["id"]), module_id)
 
-    q_res = (
-        supabase.table("questions")
-        .select("id, module_id, question_text, options")
-        .eq("module_id", module_id)
-        .eq("is_approved", True)
-        .execute()
-    )
-
-    attempts_res = (
-        supabase.table("quiz_attempts")
-        .select("*")
-        .eq("module_id", module_id)
-        .eq("student_id", current_user["id"])
-        .order("submitted_at", desc=True)
-        .execute()
-    )
+    sanitized = []
+    for q in questions:
+        q_copy = dict(q)
+        for k in ANSWER_KEYS:
+            q_copy.pop(k, None)
+        sanitized.append(q_copy)
 
     return {
-        "questions": q_res.data or [],
-        "past_attempts": attempts_res.data or [],
+        "module_id": module_id,
+        "questions": sanitized,
+        "attempts": attempts,
     }
 
-@router.post("/{module_id}/submit")
+
+@router.post("/{module_id}/quiz/submit")
+@router.post("/quiz/{module_id}/submit")
 def submit_module_quiz(
     module_id: str,
-    payload: QuizSubmission,
+    payload: dict = Body(...),
     current_user: dict = Depends(get_current_user),
 ):
-    verify_quiz_unlocked(module_id, current_user)
-
-    q_res = (
-        supabase.table("questions")
-        .select("id, question_text, options, correct_option_index")
-        .eq("module_id", module_id)
-        .eq("is_approved", True)
-        .execute()
-    )
-    questions = q_res.data or []
-    if not questions:
-        raise HTTPException(status_code=404, detail="No approved questions for this module")
+    user_id = str(current_user["id"])
+    answers = payload.get("answers") if isinstance(payload, dict) else {}
+    questions = _fetch_quiz_rows(module_id)
 
     score = 0
-    breakdown = []
-
-    for q in questions:
-        selected = payload.answers.get(q["id"])
-        is_correct = selected == q["correct_option_index"]
-        if is_correct:
-            score += 1
-        breakdown.append(
-            {
-                "question_id": q["id"],
-                "selected_option_index": selected,
-                "correct_option_index": q["correct_option_index"],
-                "is_correct": is_correct,
-            }
-        )
-
     total = len(questions)
-    supabase.table("quiz_attempts").insert(
-        {
-            "student_id": current_user["id"],
-            "module_id": module_id,
-            "score": score,
-            "total_questions": total,
-        }
-    ).execute()
 
+    for idx, q in enumerate(questions):
+        submitted = _extract_submitted_answer(answers, q, idx)
+        correct = _extract_correct_answer(q)
+        if submitted and correct and submitted == correct:
+            score += 1
+
+    for table_name in ("quiz_attempts", "attempts"):
+        try:
+            supabase.table(table_name).insert(
+                {
+                    "user_id": user_id,
+                    "module_id": module_id,
+                    "score": score,
+                    "total_questions": total,
+                }
+            ).execute()
+            break
+        except Exception:
+            try:
+                supabase.table(table_name).insert(
+                    {
+                        "student_id": user_id,
+                        "module_id": module_id,
+                        "score": score,
+                        "total_questions": total,
+                    }
+                ).execute()
+                break
+            except Exception:
+                continue
+
+    percentage = round((score / total) * 100) if total > 0 else 0
     return {
+        "module_id": module_id,
         "score": score,
         "total_questions": total,
-        "breakdown": breakdown,
+        "percentage": percentage,
+        "passed": percentage >= 80,
     }

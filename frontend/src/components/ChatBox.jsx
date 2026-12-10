@@ -94,10 +94,10 @@ export default function ChatBox({ moduleId, doubts, onDoubtCreated, onDoubtEscal
             )}
 
             {d.hod_reply && (
-              <div style={{ background: "#f0fdf4", border: "1px solid #86efac", padding: "10px", borderRadius: "6px", marginTop: "8px" }}>
-                <strong>HOD Reply:</strong> {d.hod_reply}
-              </div>
-            )}
+  <div style={{ background: "rgba(22, 163, 74, 0.16)", border: "1px solid rgba(74, 222, 128, 0.35)", color: "#dcfce7", padding: "12px", borderRadius: "8px", marginTop: "10px" }}>
+    <strong style={{ color: "#86efac" }}>HOD Reply:</strong> {d.hod_reply}
+  </div>
+)}
 
             {d.status === "ai_answered" && (
               <button
