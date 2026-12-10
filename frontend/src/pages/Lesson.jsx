@@ -8,6 +8,7 @@ const UNIT1_FALLBACK_PDF = "/docs/module1_notes.pdf";
 function getEmbedUrl(videoObj, isUnit1) {
   const raw =
     videoObj?.resolved_video_url ||
+    videoObj?.youtube_video_id ||
     videoObj?.youtube_url ||
     videoObj?.video_url ||
     videoObj?.embed_url ||
@@ -133,16 +134,16 @@ export default function Lesson() {
     );
   }
 
-  const isUnit1 =
-    Number(lesson?.order_index) === 1 ||
-    String(lesson?.title || "")
-      .toLowerCase()
-      .includes("introduction to quantum theory");
-
   const videos = lesson?.videos || [];
   const notes = lesson?.notes || [];
   const activeVideo = videos[selectedIdx] || videos[0] || null;
   const activeNote = notes[selectedPdfIdx] || notes[0] || null;
+
+  const isUnit1 =
+    Number(lesson?.order_index) === 1 ||
+    String(lesson?.title || "").toLowerCase().includes("introduction to quantum") ||
+    String(activeVideo?.title || "").toLowerCase().includes("introduction to quantum");
+
   const completedCount = videos.filter((v) => v.completed).length;
   const allCompleted = videos.length > 0 && completedCount >= videos.length;
   const embedUrl = getEmbedUrl(activeVideo, isUnit1);
@@ -158,7 +159,6 @@ export default function Lesson() {
 
   return (
     <div className="container">
-      {/* Top Header */}
       <div
         style={{
           display: "flex",
@@ -195,7 +195,6 @@ export default function Lesson() {
 
       {error && <div className="error-text">{error}</div>}
 
-      {/* Main Column: YouTube Video on Top + Embedded PDF Directly Down Below */}
       <div
         style={{
           display: "grid",
@@ -205,7 +204,6 @@ export default function Lesson() {
         }}
       >
         <div className="card" style={{ marginBottom: 0 }}>
-          {/* 1. YouTube Video Section */}
           <div
             style={{
               position: "relative",
@@ -289,7 +287,6 @@ export default function Lesson() {
             </div>
           )}
 
-          {/* 2. Embedded PDF Notes Directly Underneath the YouTube Video */}
           <div style={{ marginTop: "22px" }}>
             <div
               style={{
@@ -372,7 +369,6 @@ export default function Lesson() {
           </div>
         </div>
 
-        {/* Playlist Sidebar (when module has multiple videos) */}
         {videos.length > 1 && (
           <div className="card" style={{ marginBottom: 0 }}>
             <h4 style={{ marginTop: 0, marginBottom: "14px", color: "#eab308" }}>

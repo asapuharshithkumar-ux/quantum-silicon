@@ -6,6 +6,7 @@ from app.auth import get_current_user
 router = APIRouter()
 
 VIDEO_URL_KEYS = (
+    "youtube_video_id",
     "youtube_url",
     "video_url",
     "embed_url",
@@ -60,44 +61,18 @@ def _extract_first(row: dict, keys: tuple[str, ...]) -> str:
     return ""
 
 
-def _list_bucket_names() -> list[tuple[str, bool]]:
-    try:
-        buckets = supabase.storage.list_buckets() or []
-        parsed = []
-        for b in buckets:
-            name = getattr(b, "name", None) or (b.get("name") if isinstance(b, dict) else None)
-            is_pub = getattr(b, "public", False) if not isinstance(b, dict) else bool(b.get("public", False))
-            if name:
-                parsed.append((name, is_pub))
-        if parsed:
-            return parsed
-    except Exception:
-        pass
-    return [
-        ("notes", True),
-        ("module-notes", True),
-        ("pdfs", True),
-        ("documents", True),
-        ("course-notes", True),
-        ("public", True),
-    ]
-
-
 def _resolve_pdf_url(raw_path: str) -> str:
     val = str(raw_path or "").strip()
     if not val:
         return ""
-    if val.startswith("http://") or val.startswith("https://"):
+    if val.startswith("http://") or val.startswith("https://") or val.startswith("/"):
         return val
 
     clean_rel = val.lstrip("/")
-    buckets = _list_bucket_names()
-
-    for bucket_name, is_public in buckets:
+    for bucket_name in ("notes", "module-notes", "pdfs", "documents", "public"):
         object_path = clean_rel
         if object_path.startswith(f"{bucket_name}/"):
             object_path = object_path[len(bucket_name) + 1 :]
-
         try:
             signed = supabase.storage.from_(bucket_name).create_signed_url(object_path, 3600)
             if isinstance(signed, dict):
@@ -106,16 +81,30 @@ def _resolve_pdf_url(raw_path: str) -> str:
                     return s_url
         except Exception:
             pass
-
-        if is_public:
-            try:
-                pub_url = supabase.storage.from_(bucket_name).get_public_url(object_path)
-                if pub_url:
-                    return pub_url
-            except Exception:
-                continue
+        try:
+            pub_url = supabase.storage.from_(bucket_name).get_public_url(object_path)
+            if pub_url:
+                return pub_url
+        except Exception:
+            continue
 
     return val
+
+
+def _is_unit_one(mod: dict, videos: list[dict]) -> bool:
+    if Number_or_none(mod.get("order_index")) == 1:
+        return True
+    mod_title = str(mod.get("title") or "").lower()
+    if "introduction to quantum" in mod_title or "module 1" in mod_title:
+        return True
+    return any("introduction to quantum" in str(v.get("title") or "").lower() for v in videos)
+
+
+def Number_or_none(val):
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
 
 
 def _fetch_all_notes(module_id: str, mod: dict, videos: list[dict]) -> list[dict]:
@@ -164,6 +153,9 @@ def _fetch_all_notes(module_id: str, mod: dict, videos: list[dict]) -> list[dict
         vid_pdf = _extract_first(v, ("pdf_url", "notes_url", "file_url", "document_url", "notes_pdf", "pdf"))
         if vid_pdf:
             _add_note(f"{v.get('title', f'Lecture {idx + 1}')} — Notes (PDF)", vid_pdf, f"vid-pdf-{v.get('id', idx)}")
+
+    if not collected and _is_unit_one(mod, videos):
+        _add_note("Unit 1 Reference Notes (PDF)", "/docs/module1_notes.pdf", f"unit1-default-{module_id}")
 
     return collected
 
@@ -228,6 +220,7 @@ def get_module_detail(module_id: str, current_user: dict = Depends(get_current_u
         progress = f_prog.result()
 
     notes = _fetch_all_notes(module_id, mod, vids)
+    unit1 = _is_unit_one(mod, vids)
 
     completed_ids = {
         str(row["video_id"])
@@ -238,6 +231,8 @@ def get_module_detail(module_id: str, current_user: dict = Depends(get_current_u
     enriched_videos = []
     for v in vids:
         raw_vid_url = _extract_first(v, VIDEO_URL_KEYS)
+        if not raw_vid_url and unit1:
+            raw_vid_url = "8H5jdkVIpPc"
         enriched_videos.append(
             {
                 **v,
