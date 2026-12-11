@@ -11,8 +11,17 @@ function normalizeList(payload) {
   return [];
 }
 
+function getStoredSet(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
 function extractPassedModuleIds(attemptsPayload, progressPayload) {
-  const passedIds = new Set();
+  const passedIds = getStoredSet("passed_modules");
 
   const records = [
     ...normalizeList(attemptsPayload),
@@ -47,15 +56,6 @@ function extractPassedModuleIds(attemptsPayload, progressPayload) {
       passedIds.add(String(mid));
     }
   });
-
-  try {
-    const cached = JSON.parse(localStorage.getItem("passed_modules") || "[]");
-    if (Array.isArray(cached)) {
-      cached.forEach((id) => passedIds.add(String(id)));
-    }
-  } catch {
-    // Ignore storage errors
-  }
 
   return passedIds;
 }
