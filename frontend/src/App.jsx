@@ -14,7 +14,10 @@ import Certificate from "./pages/Certificate";
 import ModuleDetail from "./pages/ModuleDetail";
 
 // Inside <Routes>:
+
+<Route path="/modules" element={<Modules />} />
 <Route path="/modules/:id" element={<ModuleDetail />} />
+<Route path="/certificate" element={<Certificate />} />
 
 
 function AppNavbar({ profile, onLogout }) {
@@ -146,7 +149,9 @@ export default function App() {
         <Route path="/community" element={<CommunityPage profile={profile} />} />
         <Route path="/institutions" element={<InstitutionsPage profile={profile} />} />
         <Route path="/about" element={<AboutPage profile={profile} />} />
-
+<Route path="/modules" element={<Modules />} />
+<Route path="/modules/:id" element={<ModuleDetail />} />
+<Route path="/certificate" element={<Certificate />} />
         <Route
           path="/login"
           element={
