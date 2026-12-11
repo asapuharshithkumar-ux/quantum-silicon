@@ -1,4 +1,5 @@
 import os
+import re
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -12,10 +13,72 @@ router = APIRouter()
 
 SYLLABUS_CONTEXT = """
 Course: Introduction to Quantum Technologies and Applications (JNTUA III B.Tech I Sem, Dept. of ECE, Narayana Engineering College, Nellore — Dr. Kante Murali).
-- Unit I (Introduction to Quantum Theory & Technologies): Classical vs. quantum mechanics (determinism vs. probability, phase space vs. Hilbert space), Planck's quantum theory (E = h*nu), Schrödinger wave equation, particle in a 1D box, Heisenberg's Uncertainty Principle (Delta x * Delta p >= h_bar/2), superposition, wave function collapse & observer effect, electrons/photons/atoms, Quantum Computing, Quantum Communication (QKD), Quantum Sensing, and India's National Quantum Mission (NQM).
-- Unit II (Theoretical Structure of Quantum Information Systems): Classical bit vs. Qubit (|psi> = alpha|0> + beta|1>, |alpha|^2 + |beta|^2 = 1), No-Cloning Theorem, Bloch Sphere representation (|psi> = cos(theta/2)|0> + exp(i*phi)*sin(theta/2)|1>), spin-1/2 electron qubits, photon polarization qubits (|H>, |V>), quantum measurement and state collapse.
+- Unit I (Introduction to Quantum Theory & Technologies): Classical vs. quantum mechanics (determinism vs. probability, phase space vs. Hilbert space), Planck's quantum theory (E = h·ν), Schrödinger wave equation (iħ ∂Ψ/∂t = ĤΨ), particle in a 1D box (E_n = n²h² / 8mL²), Heisenberg's Uncertainty Principle (Δx · Δp ≥ ħ/2), superposition, wave function collapse & observer effect, electrons/photons/atoms, Quantum Computing, Quantum Communication (QKD), Quantum Sensing, and India's National Quantum Mission (NQM).
+- Unit II (Theoretical Structure of Quantum Information Systems): Classical bit vs. Qubit (|ψ⟩ = α|0⟩ + β|1⟩, |α|² + |β|² = 1), No-Cloning Theorem, Bloch Sphere representation (|ψ⟩ = cos(θ/2)|0⟩ + e^(iφ)sin(θ/2)|1⟩), spin-1/2 electron qubits, photon polarization qubits (|H⟩, |V⟩), quantum measurement and state collapse.
 - Unit III (Building a Quantum Computer – Theoretical Challenges & Requirements): Core components (qubits, quantum gates like Pauli-X/Y/Z, Hadamard, CNOT, circuits, measurement, control electronics, dilution refrigerators), decoherence (dephasing T2, amplitude damping), quantum noise (thermal, gate, measurement, crosstalk) and mitigation (dynamical decoupling, pulse shaping), conditions for a functional quantum system (Isolation, Error Management, Scalability, Stability), Quantum Error Correction (logical vs. physical qubits, syndrome measurements), hardware platforms (Superconducting circuits with Josephson junctions at ~20 mK, Trapped Ions with lasers, Photonics at room temperature), and quantum software (Qiskit, Cirq, Braket, Q#).
 """
+
+LATEX_REPLACEMENTS = [
+    (r"\\hbar", "ħ"),
+    (r"\\Delta", "Δ"),
+    (r"\\Psi", "Ψ"),
+    (r"\\psi", "ψ"),
+    (r"\\nu", "ν"),
+    (r"\\alpha", "α"),
+    (r"\\beta", "β"),
+    (r"\\theta", "θ"),
+    (r"\\varphi", "φ"),
+    (r"\\phi", "φ"),
+    (r"\\pi", "π"),
+    (r"\\omega", "ω"),
+    (r"\\lambda", "λ"),
+    (r"\\langle", "⟨"),
+    (r"\\rangle", "⟩"),
+    (r"\\cdot", "·"),
+    (r"\\times", "×"),
+    (r"\\geq", "≥"),
+    (r"\\ge", "≥"),
+    (r"\\leq", "≤"),
+    (r"\\le", "≤"),
+    (r"\\approx", "≈"),
+    (r"\\neq", "≠"),
+    (r"\\ne", "≠"),
+    (r"\\rightarrow", "→"),
+    (r"\\to", "→"),
+    (r"\\partial", "∂"),
+    (r"\\infty", "∞"),
+    (r"\\quad", " "),
+]
+
+
+def _clean_ai_text(raw_text: str) -> str:
+    text = str(raw_text or "").strip()
+    if not text:
+        return ""
+
+    # Remove dollar-sign math wrappers
+    text = text.replace("$$", "").replace("$", "")
+
+    # Convert \frac{a}{b} into (a)/(b)
+    for _ in range(3):
+        text = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", text)
+
+    # Convert \hat{X} and \text{...}
+    text = re.sub(r"\\hat\{([^{}]+)\}", r"\1", text)
+    text = re.sub(r"\\text\{([^{}]+)\}", r"\1", text)
+
+    for pattern, repl in LATEX_REPLACEMENTS:
+        text = re.sub(pattern, repl, text)
+
+    # Remove markdown heading hashes like ### 1. Title
+    text = re.sub(r"(?m)^#{1,6}\s*", "", text)
+
+    # Normalize markdown bullets (* or -) to clean bullet dots
+    text = re.sub(r"(?m)^\s*[\*\-]\s+", "• ", text)
+
+    # Collapse excessive blank lines
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def _get_hod_emails() -> list[str]:
@@ -75,7 +138,7 @@ def _send_hod_notification(
       <div style="background: #fefce8; border-left: 4px solid #eab308; padding: 12px; margin-bottom: 14px;">
         <strong>Student Question:</strong><br/>{question}
       </div>
-      {f'<div style="background: #f4f4f5; padding: 12px; border-radius: 6px; margin-bottom: 16px;"><strong>Gemini AI Answer:</strong><br/>{ai_answer}</div>' if ai_answer else ''}
+      {f'<div style="background: #f4f4f5; padding: 12px; border-radius: 6px; margin-bottom: 16px; white-space: pre-wrap;"><strong>Gemini AI Answer:</strong><br/>{ai_answer}</div>' if ai_answer else ''}
       <a href="https://quantum-silicon.vercel.app/hod" style="display: inline-block; background: #eab308; color: #000; font-weight: bold; padding: 10px 18px; border-radius: 6px; text-decoration: none;">
         Reply in HOD Dashboard →
       </a>
@@ -138,9 +201,19 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
         f"Syllabus Reference:\n{SYLLABUS_CONTEXT}\n\n"
         f"Selected Module: {module_title}\n"
         f"Student Message: {question}\n\n"
-        f"Instructions:\n"
-        f"- If the student sends a greeting ('hi', 'hello'), reply warmly and briefly introduce yourself as the Quantum Silicon AI Assistant ready to help with Unit I, Unit II, and Unit III doubts.\n"
-        f"- Otherwise, give a clear, accurate, step-by-step engineering explanation aligned with the JNTUA syllabus, including equations or hardware comparisons where helpful (150–250 words)."
+        f"STRICT OUTPUT RULES:\n"
+        f"1. If the student sends a greeting ('hi', 'hello'), reply warmly in 2 short sentences introducing yourself as the Quantum Silicon AI Assistant ready to help with Unit I, Unit II, and Unit III doubts.\n"
+        f"2. For any academic/syllabus question, reply using ONLY these two sections:\n"
+        f"Main Answer:\n"
+        f"<Write 2 to 3 simple, clear sentences directly answering the question in plain English.>\n\n"
+        f"Key Points:\n"
+        f"• **Point Title:** Short, clear explanation (include plain formula if relevant).\n"
+        f"• **Point Title:** Short, clear explanation.\n"
+        f"• **Point Title:** Short, clear explanation.\n"
+        f"• **Point Title:** Short, clear explanation.\n"
+        f"3. NEVER use LaTeX commands or dollar signs (NO $, $$, \\frac, \\hbar, \\Psi, \\Delta, \\partial, \\rangle) and NEVER use ### headings.\n"
+        f"4. Write equations only in plain readable Unicode (e.g., E = h·ν, Δx · Δp ≥ ħ/2, |ψ⟩ = α|0⟩ + β|1⟩, E_n = n²h² / 8mL²).\n"
+        f"5. Keep the entire response concise (120–170 words) and easy to read."
     )
 
     client = genai.Client(api_key=gemini_key)
@@ -163,7 +236,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
                 contents=prompt,
             )
             if response and response.text:
-                return response.text.strip(), model_name
+                return _clean_ai_text(response.text), model_name
         except Exception as exc:
             last_err = str(exc)
             continue
@@ -186,7 +259,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
                     contents=prompt,
                 )
                 if response and response.text:
-                    return response.text.strip(), model_name
+                    return _clean_ai_text(response.text), model_name
             except Exception as exc:
                 last_err = str(exc)
                 continue

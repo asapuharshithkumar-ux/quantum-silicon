@@ -13,6 +13,141 @@ async function requestWithFallback(primaryPath, fallbackPath, options) {
   }
 }
 
+function sanitizeReadableText(raw) {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+
+  text = text.replace(/\$\$/g, "").replace(/\$/g, "");
+  for (let i = 0; i < 3; i += 1) {
+    text = text.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)");
+  }
+  text = text
+    .replace(/\\hat\{([^{}]+)\}/g, "$1")
+    .replace(/\\text\{([^{}]+)\}/g, "$1")
+    .replace(/\\hbar/g, "ħ")
+    .replace(/\\Delta/g, "Δ")
+    .replace(/\\Psi/g, "Ψ")
+    .replace(/\\psi/g, "ψ")
+    .replace(/\\nu/g, "ν")
+    .replace(/\\alpha/g, "α")
+    .replace(/\\beta/g, "β")
+    .replace(/\\theta/g, "θ")
+    .replace(/\\varphi/g, "φ")
+    .replace(/\\phi/g, "φ")
+    .replace(/\\pi/g, "π")
+    .replace(/\\langle/g, "⟨")
+    .replace(/\\rangle/g, "⟩")
+    .replace(/\\cdot/g, "·")
+    .replace(/\\times/g, "×")
+    .replace(/\\geq|\\ge/g, "≥")
+    .replace(/\\leq|\\le/g, "≤")
+    .replace(/\\approx/g, "≈")
+    .replace(/\\partial/g, "∂")
+    .replace(/\\quad/g, " ")
+    .replace(/^#{1,6}\s*/gm, "");
+
+  return text;
+}
+
+function renderBoldInline(line) {
+  const parts = line.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} style={{ color: "#ffffff" }}>
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <span key={idx}>{part.replace(/\*\*/g, "")}</span>;
+  });
+}
+
+function FormattedAnswer({ text }) {
+  const cleaned = sanitizeReadableText(text);
+  const lines = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const blocks = [];
+  let currentBullets = [];
+
+  const flushBullets = () => {
+    if (currentBullets.length > 0) {
+      blocks.push({ type: "bullets", items: currentBullets });
+      currentBullets = [];
+    }
+  };
+
+  lines.forEach((line) => {
+    if (/^(•|\*|-)\s+/.test(line)) {
+      currentBullets.push(line.replace(/^(•|\*|-)\s+/, ""));
+    } else {
+      flushBullets();
+      const plainHeader = line.replace(/\*\*/g, "");
+      if (/^(Main Answer|Key Points)\s*:?$/i.test(plainHeader)) {
+        blocks.push({ type: "heading", text: plainHeader.replace(/:$/, "") });
+      } else {
+        blocks.push({ type: "paragraph", text: line });
+      }
+    }
+  });
+  flushBullets();
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "10px", lineHeight: 1.65 }}>
+      {blocks.map((block, idx) => {
+        if (block.type === "heading") {
+          return (
+            <div
+              key={idx}
+              style={{
+                fontSize: "12px",
+                fontWeight: 700,
+                letterSpacing: "0.6px",
+                textTransform: "uppercase",
+                color: "#eab308",
+                marginTop: idx === 0 ? 0 : "4px",
+              }}
+            >
+              {block.text}
+            </div>
+          );
+        }
+
+        if (block.type === "bullets") {
+          return (
+            <ul
+              key={idx}
+              style={{
+                margin: "2px 0",
+                paddingLeft: "20px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                color: "#e4e4e7",
+              }}
+            >
+              {block.items.map((item, bIdx) => (
+                <li key={bIdx} style={{ paddingLeft: "4px" }}>
+                  {renderBoldInline(item)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        return (
+          <p key={idx} style={{ margin: 0, color: "#f4f4f5" }}>
+            {renderBoldInline(block.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function HelpDesk() {
   const [modules, setModules] = useState([]);
   const [selectedModuleId, setSelectedModuleId] = useState("");
@@ -270,25 +405,21 @@ export default function HelpDesk() {
             </span>
           </div>
 
-          <p style={{ color: "#a1a1aa", fontSize: "14px", marginBottom: "10px" }}>
+          <p style={{ color: "#a1a1aa", fontSize: "14px", marginBottom: "12px" }}>
             <strong>Q:</strong> {latestResponse.question}
           </p>
 
           <div
             style={{
-              whiteSpace: "pre-wrap",
-              lineHeight: 1.6,
-              color: "#f4f4f5",
               background: "#09090b",
-              padding: "14px",
+              padding: "16px",
               borderRadius: "8px",
               border: "1px solid rgba(255,255,255,0.08)",
             }}
           >
-            {latestResponse.ai_answer}
+            <FormattedAnswer text={latestResponse.ai_answer} />
           </div>
 
-          {/* Ask to HOD bar shown at the bottom of every Gemini response */}
           <div
             style={{
               marginTop: "14px",
@@ -341,20 +472,22 @@ export default function HelpDesk() {
             const rowKey = `list-${d.id || d.question}`;
             return (
               <div key={d.id || d.question} className="card" style={{ marginBottom: 0 }}>
-                <div style={{ marginBottom: "8px" }}>
-                  <strong style={{ color: "#ffffff" }}>{d.question}</strong>
+                <div style={{ marginBottom: "10px" }}>
+                  <strong style={{ color: "#ffffff" }}>Q: {d.question}</strong>
                 </div>
 
                 {d.ai_answer && (
                   <div
                     style={{
                       fontSize: "14px",
-                      color: "#d4d4d8",
-                      whiteSpace: "pre-wrap",
+                      background: "#09090b",
+                      padding: "12px 14px",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(255,255,255,0.06)",
                       marginBottom: "10px",
                     }}
                   >
-                    <strong style={{ color: "#eab308" }}>Gemini AI:</strong> {d.ai_answer}
+                    <FormattedAnswer text={d.ai_answer} />
                   </div>
                 )}
 
