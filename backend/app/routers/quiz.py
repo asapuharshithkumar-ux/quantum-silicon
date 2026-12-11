@@ -233,10 +233,13 @@ def _format_question(row: dict, idx: int) -> dict:
     }
 
 
-def _seed_if_empty(module_id: str, unit_num: int | None) -> list[dict]:
-    seeds = UNIT_SEEDS_MAP.get(unit_num or 0, [])
-    if not seeds:
-        return []
+def _ensure_five_questions(module_id: str, unit_num: int | None, existing_rows: list[dict]) -> list[dict]:
+    questions = [_format_question(r, i) for i, r in enumerate(existing_rows)]
+    if unit_num not in (1, 2, 3) or len(questions) >= 5:
+        return questions
+
+    seeds = UNIT_SEEDS_MAP.get(unit_num, [])
+    seen_texts = {q["question_text"].strip().lower() for q in questions}
 
     sample_cols: set[str] = set()
     try:
@@ -246,8 +249,12 @@ def _seed_if_empty(module_id: str, unit_num: int | None) -> list[dict]:
     except Exception:
         pass
 
-    inserted: list[dict] = []
     for i, item in enumerate(seeds):
+        if len(questions) >= 5:
+            break
+        if item["question_text"].strip().lower() in seen_texts:
+            continue
+
         opts = item["options"]
         c_idx = item["correct_option_index"]
         c_letter = LETTERS[c_idx]
@@ -295,11 +302,14 @@ def _seed_if_empty(module_id: str, unit_num: int | None) -> list[dict]:
                 continue
 
         if saved_row:
-            inserted.append(_format_question(saved_row, i))
+            questions.append(_format_question(saved_row, len(questions)))
         else:
-            inserted.append(_format_question({**candidates[0], "id": f"seed-u{unit_num}-{i}"}, i))
+            questions.append(
+                _format_question({**candidates[0], "id": f"seed-u{unit_num}-{i}"}, len(questions))
+            )
+        seen_texts.add(item["question_text"].strip().lower())
 
-    return inserted
+    return questions
 
 
 @router.get("/{module_id}/quiz")
@@ -314,10 +324,7 @@ def get_module_quiz(module_id: str, current_user: dict = Depends(get_current_use
     rows = q_res.data or []
     approved = [r for r in rows if r.get("is_approved", True) is not False]
 
-    if not approved and unit_num in (1, 2, 3):
-        questions = _seed_if_empty(module_id, unit_num)
-    else:
-        questions = [_format_question(r, i) for i, r in enumerate(approved)]
+    questions = _ensure_five_questions(module_id, unit_num, approved)
 
     return {
         "module_id": module_id,
