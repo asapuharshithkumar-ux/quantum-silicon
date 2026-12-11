@@ -31,11 +31,11 @@ function cleanText(raw) {
     .replace(/\*\*/g, "");
 }
 
-function sortNewestDoubts(list) {
+function sortNewest(list) {
   return [...list].sort((a, b) => {
-    const aPriority = a.is_escalated && !a.hod_reply ? 1 : 0;
-    const bPriority = b.is_escalated && !b.hod_reply ? 1 : 0;
-    if (bPriority !== aPriority) return bPriority - aPriority;
+    const aUnreplied = a.is_escalated && !a.hod_reply ? 1 : 0;
+    const bUnreplied = b.is_escalated && !b.hod_reply ? 1 : 0;
+    if (bUnreplied !== aUnreplied) return bUnreplied - aUnreplied;
     return String(b.created_at || "").localeCompare(String(a.created_at || ""));
   });
 }
@@ -70,16 +70,13 @@ export default function HodDashboard() {
         apiRequest("/hod/dashboard"),
         apiRequest("/modules/").catch(() => []),
       ]);
-      const rawDoubts = Array.isArray(dashData?.doubts) ? dashData.doubts : [];
-      setDoubts(sortNewestDoubts(rawDoubts));
+      setDoubts(sortNewest(Array.isArray(dashData?.doubts) ? dashData.doubts : []));
       setQuestions(Array.isArray(dashData?.questions) ? dashData.questions : []);
       setScores(Array.isArray(dashData?.scores) ? dashData.scores : []);
 
       const mList = Array.isArray(modsData) ? modsData : [];
       setModules(mList);
-      if (mList.length > 0 && !newModId) {
-        setNewModId(String(mList[0].id));
-      }
+      if (mList.length > 0 && !newModId) setNewModId(String(mList[0].id));
     } catch (err) {
       setError(err.message || "Failed to load HOD dashboard data.");
     } finally {
@@ -104,7 +101,7 @@ export default function HodDashboard() {
         body: JSON.stringify({ hod_reply: text }),
       });
       setDoubts((prev) =>
-        sortNewestDoubts(
+        sortNewest(
           prev.map((d) =>
             String(d.id) === String(doubtId)
               ? { ...d, hod_reply: text, is_escalated: true }
@@ -180,25 +177,13 @@ export default function HodDashboard() {
         }}
       >
         <div>
-          <span
-            style={{
-              fontSize: "12px",
-              fontWeight: 700,
-              color: "#eab308",
-              letterSpacing: "0.8px",
-            }}
-          >
+          <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308", letterSpacing: "0.8px" }}>
             FACULTY & HOD CONTROL PANEL • DEPT. OF ECE
           </span>
           <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>HOD Dashboard</h2>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={loadAllData}
-          disabled={loading}
-        >
+        <button type="button" className="btn btn-secondary" onClick={loadAllData} disabled={loading}>
           {loading ? "Refreshing..." : "Refresh Data"}
         </button>
       </div>
@@ -207,57 +192,39 @@ export default function HodDashboard() {
       {statusMsg && (
         <div
           className="card"
-          style={{
-            borderColor: "rgba(34, 197, 94, 0.5)",
-            color: "#86efac",
-            marginBottom: "16px",
-            padding: "12px 16px",
-          }}
+          style={{ borderColor: "rgba(34, 197, 94, 0.5)", color: "#86efac", marginBottom: "16px", padding: "12px 16px" }}
         >
           {statusMsg}
         </div>
       )}
 
-      {/* Navigation Tabs */}
       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginBottom: "20px" }}>
         <button
           type="button"
           className="btn"
-          style={{
-            background: activeTab === "doubts" ? "#4f46e5" : "#27272a",
-            color: "#ffffff",
-          }}
+          style={{ background: activeTab === "doubts" ? "#4f46e5" : "#27272a", color: "#ffffff" }}
           onClick={() => setActiveTab("doubts")}
         >
           Student Doubts ({escalatedCount} Escalated / {doubts.length} Total)
         </button>
-
         <button
           type="button"
           className="btn"
-          style={{
-            background: activeTab === "questions" ? "#4f46e5" : "#27272a",
-            color: "#ffffff",
-          }}
+          style={{ background: activeTab === "questions" ? "#4f46e5" : "#27272a", color: "#ffffff" }}
           onClick={() => setActiveTab("questions")}
         >
           Quiz Questions ({questions.length})
         </button>
-
         <button
           type="button"
           className="btn"
-          style={{
-            background: activeTab === "scores" ? "#4f46e5" : "#27272a",
-            color: "#ffffff",
-          }}
+          style={{ background: activeTab === "scores" ? "#4f46e5" : "#27272a", color: "#ffffff" }}
           onClick={() => setActiveTab("scores")}
         >
           Student Scores ({scores.length})
         </button>
       </div>
 
-      {/* TAB 1: STUDENT DOUBTS */}
       {activeTab === "doubts" && (
         <div>
           <div style={{ display: "flex", gap: "8px", marginBottom: "16px", flexWrap: "wrap" }}>
@@ -289,7 +256,7 @@ export default function HodDashboard() {
 
           {visibleDoubts.length === 0 ? (
             <div className="card" style={{ color: "#a1a1aa" }}>
-              No doubts found in this view. Click "Refresh Data" to check for new submissions.
+              No doubts found. Click "Refresh Data" after submitting a doubt.
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -405,7 +372,6 @@ export default function HodDashboard() {
         </div>
       )}
 
-      {/* TAB 2: QUIZ QUESTIONS */}
       {activeTab === "questions" && (
         <div>
           <div className="card" style={{ marginBottom: "20px" }}>
@@ -495,7 +461,6 @@ export default function HodDashboard() {
                   <option value={2}>Correct: Option C</option>
                   <option value={3}>Correct: Option D</option>
                 </select>
-
                 <button type="submit" className="btn" disabled={savingQ}>
                   {savingQ ? "Saving..." : "Save Question"}
                 </button>
@@ -506,14 +471,7 @@ export default function HodDashboard() {
           <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
             {questions.map((q, idx) => (
               <div key={q.id || idx} className="card" style={{ marginBottom: 0 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "flex-start",
-                    gap: "12px",
-                  }}
-                >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" }}>
                   <div>
                     <div style={{ fontSize: "12px", color: "#eab308", marginBottom: "4px" }}>
                       {q.module_title}
@@ -540,7 +498,6 @@ export default function HodDashboard() {
         </div>
       )}
 
-      {/* TAB 3: STUDENT SCORES */}
       {activeTab === "scores" && (
         <div className="card" style={{ overflowX: "auto" }}>
           {scores.length === 0 ? (
@@ -558,10 +515,7 @@ export default function HodDashboard() {
               </thead>
               <tbody>
                 {scores.map((s, idx) => (
-                  <tr
-                    key={s.id || idx}
-                    style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}
-                  >
+                  <tr key={s.id || idx} style={{ borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
                     <td style={{ padding: "10px", color: "#ffffff" }}>{s.student_name}</td>
                     <td style={{ padding: "10px", color: "#a1a1aa" }}>{s.roll_number}</td>
                     <td style={{ padding: "10px", color: "#d4d4d8" }}>{s.module_title}</td>

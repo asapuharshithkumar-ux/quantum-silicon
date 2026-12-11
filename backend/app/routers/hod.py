@@ -99,17 +99,13 @@ def _fetch_all_doubts() -> list[dict]:
     profiles_by_id, modules_by_id = _lookup_maps()
 
     try:
-        res = supabase.table("doubts").select("*").order("created_at", desc=True).execute()
+        res = supabase.table("doubts").select("*").execute()
         rows = res.data or []
     except Exception:
-        try:
-            res = supabase.table("doubts").select("*").execute()
-            rows = res.data or []
-        except Exception:
-            rows = []
+        rows = []
 
     formatted: list[dict] = []
-    for r in rows:
+    for idx, r in enumerate(rows):
         uid = str(r.get("user_id") or r.get("student_id") or "")
         mid = str(r.get("module_id") or "")
         profile = profiles_by_id.get(uid, {})
@@ -118,9 +114,10 @@ def _fetch_all_doubts() -> list[dict]:
         is_esc = (
             bool(r.get("is_escalated"))
             or bool(r.get("escalated"))
-            or str(r.get("status") or "").strip().lower() == "escalated"
+            or str(r.get("status") or "").strip().lower() in ("escalated", "pending_hod", "open")
         )
         hod_reply = str(r.get("hod_reply") or "").strip()
+        ts = str(r.get("updated_at") or r.get("created_at") or "")
 
         formatted.append(
             {
@@ -133,37 +130,36 @@ def _fetch_all_doubts() -> list[dict]:
                 "module_title": mod.get("title")
                 or r.get("module_title")
                 or "Module 1: Introduction to Quantum Theory and Technologies",
-                "question": str(r.get("question") or r.get("doubt_text") or ""),
-                "ai_answer": str(r.get("ai_answer") or ""),
+                "question": str(r.get("question") or r.get("doubt_text") or r.get("query") or ""),
+                "ai_answer": str(r.get("ai_answer") or r.get("answer") or r.get("ai_response") or ""),
                 "hod_reply": hod_reply,
                 "is_escalated": is_esc,
-                "created_at": str(r.get("created_at") or ""),
+                "created_at": ts,
+                "_row_pos": idx,
             }
         )
 
-    # Unreplied escalated doubts first (newest on top), then remaining doubts (newest on top)
     formatted.sort(
         key=lambda item: (
             1 if (item["is_escalated"] and not item["hod_reply"]) else 0,
             item["created_at"],
             _to_int(item.get("id")) or 0,
+            item["_row_pos"],
         ),
         reverse=True,
     )
+    for item in formatted:
+        item.pop("_row_pos", None)
     return formatted
 
 
 def _fetch_all_questions() -> list[dict]:
     _, modules_by_id = _lookup_maps()
     try:
-        res = supabase.table("questions").select("*").order("id", desc=True).execute()
+        res = supabase.table("questions").select("*").execute()
         rows = res.data or []
     except Exception:
-        try:
-            res = supabase.table("questions").select("*").execute()
-            rows = res.data or []
-        except Exception:
-            rows = []
+        rows = []
 
     out: list[dict] = []
     for r in rows:
@@ -201,14 +197,10 @@ def _fetch_all_questions() -> list[dict]:
 def _fetch_all_scores() -> list[dict]:
     profiles_by_id, modules_by_id = _lookup_maps()
     try:
-        res = supabase.table("quiz_attempts").select("*").order("created_at", desc=True).execute()
+        res = supabase.table("quiz_attempts").select("*").execute()
         rows = res.data or []
     except Exception:
-        try:
-            res = supabase.table("quiz_attempts").select("*").execute()
-            rows = res.data or []
-        except Exception:
-            rows = []
+        rows = []
 
     out: list[dict] = []
     for r in rows:
@@ -237,6 +229,7 @@ def _fetch_all_scores() -> list[dict]:
                 "created_at": str(r.get("created_at") or ""),
             }
         )
+    out.sort(key=lambda s: s["created_at"], reverse=True)
     return out
 
 
@@ -277,21 +270,19 @@ def reply_to_doubt(
     if not existing:
         raise HTTPException(status_code=404, detail="Doubt not found.")
 
-    updated = False
-    for candidate in (
-        {"hod_reply": reply_text, "is_escalated": True, "status": "resolved"},
-        {"hod_reply": reply_text, "is_escalated": True},
-        {"hod_reply": reply_text},
-    ):
-        try:
-            supabase.table("doubts").update(candidate).eq("id", str(doubt_id)).execute()
-            updated = True
-            break
-        except Exception:
-            continue
+    cols = set(existing.keys())
+    upd: dict = {"hod_reply": reply_text}
+    if "is_escalated" in cols:
+        upd["is_escalated"] = True
+    if "escalated" in cols:
+        upd["escalated"] = True
+    if "status" in cols:
+        upd["status"] = "resolved"
 
-    if not updated:
-        raise HTTPException(status_code=500, detail="Failed to save HOD reply.")
+    try:
+        supabase.table("doubts").update(upd).eq("id", str(doubt_id)).execute()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save HOD reply: {exc}")
 
     profiles_by_id, modules_by_id = _lookup_maps()
     uid = str(existing.get("user_id") or existing.get("student_id") or "")
@@ -336,32 +327,8 @@ def add_hod_question(payload: dict = Body(...), current_user: dict = Depends(_re
 
     c_letter = LETTERS[c_idx] if 0 <= c_idx < 4 else "A"
     for candidate in (
-        {
-            "module_id": module_id,
-            "question_text": q_text,
-            "options": opts,
-            "correct_option_index": c_idx,
-            "is_approved": True,
-        },
-        {
-            "module_id": module_id,
-            "question": q_text,
-            "option_a": opts[0],
-            "option_b": opts[1] if len(opts) > 1 else "",
-            "option_c": opts[2] if len(opts) > 2 else "",
-            "option_d": opts[3] if len(opts) > 3 else "",
-            "correct_option": c_letter,
-            "is_approved": True,
-        },
-        {
-            "module_id": module_id,
-            "question": q_text,
-            "option_a": opts[0],
-            "option_b": opts[1] if len(opts) > 1 else "",
-            "option_c": opts[2] if len(opts) > 2 else "",
-            "option_d": opts[3] if len(opts) > 3 else "",
-            "correct_option": c_letter,
-        },
+        {"module_id": module_id, "question_text": q_text, "options": opts, "correct_option_index": c_idx, "is_approved": True},
+        {"module_id": module_id, "question": q_text, "option_a": opts[0], "option_b": opts[1], "option_c": opts[2] if len(opts) > 2 else "", "option_d": opts[3] if len(opts) > 3 else "", "correct_option": c_letter},
     ):
         try:
             res = supabase.table("questions").insert(candidate).execute()

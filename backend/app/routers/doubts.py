@@ -27,26 +27,16 @@ LATEX_REPLACEMENTS = [
     (r"\\alpha", "α"),
     (r"\\beta", "β"),
     (r"\\theta", "θ"),
-    (r"\\varphi", "φ"),
-    (r"\\phi", "φ"),
+    (r"\\varphi|\\phi", "φ"),
     (r"\\pi", "π"),
-    (r"\\omega", "ω"),
-    (r"\\lambda", "λ"),
     (r"\\langle", "⟨"),
     (r"\\rangle", "⟩"),
     (r"\\cdot", "·"),
     (r"\\times", "×"),
-    (r"\\geq", "≥"),
-    (r"\\ge", "≥"),
-    (r"\\leq", "≤"),
-    (r"\\le", "≤"),
+    (r"\\geq|\\ge", "≥"),
+    (r"\\leq|\\le", "≤"),
     (r"\\approx", "≈"),
-    (r"\\neq", "≠"),
-    (r"\\ne", "≠"),
-    (r"\\rightarrow", "→"),
-    (r"\\to", "→"),
     (r"\\partial", "∂"),
-    (r"\\infty", "∞"),
     (r"\\quad", " "),
 ]
 
@@ -55,30 +45,143 @@ def _clean_ai_text(raw_text: str) -> str:
     text = str(raw_text or "").strip()
     if not text:
         return ""
-
-    # Remove dollar-sign math wrappers
     text = text.replace("$$", "").replace("$", "")
-
-    # Convert \frac{a}{b} into (a)/(b)
     for _ in range(3):
         text = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", text)
-
-    # Convert \hat{X} and \text{...}
     text = re.sub(r"\\hat\{([^{}]+)\}", r"\1", text)
     text = re.sub(r"\\text\{([^{}]+)\}", r"\1", text)
-
     for pattern, repl in LATEX_REPLACEMENTS:
         text = re.sub(pattern, repl, text)
-
-    # Remove markdown heading hashes like ### 1. Title
     text = re.sub(r"(?m)^#{1,6}\s*", "", text)
-
-    # Normalize markdown bullets (* or -) to clean bullet dots
     text = re.sub(r"(?m)^\s*[\*\-]\s+", "• ", text)
-
-    # Collapse excessive blank lines
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def _inspect_doubts_table() -> tuple[set[str], dict]:
+    try:
+        res = supabase.table("doubts").select("*").limit(1).execute()
+        if res.data:
+            row = res.data[0]
+            return set(row.keys()), row
+    except Exception:
+        pass
+    return set(), {}
+
+
+def _coerce_module_id(module_id, sample_row: dict):
+    if module_id is None or str(module_id).strip() == "":
+        return None
+    sample_mid = sample_row.get("module_id")
+    if isinstance(sample_mid, int):
+        try:
+            return int(module_id)
+        except (TypeError, ValueError):
+            return None
+    return str(module_id)
+
+
+def _insert_doubt_row(
+    uid: str,
+    module_id,
+    question: str,
+    ai_answer: str,
+    is_escalated: bool,
+) -> tuple[dict, str]:
+    cols, sample_row = _inspect_doubts_table()
+    typed_mid = _coerce_module_id(module_id, sample_row)
+
+    if cols:
+        payload: dict = {}
+        if "user_id" in cols:
+            payload["user_id"] = uid
+        elif "student_id" in cols:
+            payload["student_id"] = uid
+
+        if "module_id" in cols and typed_mid is not None:
+            payload["module_id"] = typed_mid
+
+        if "question" in cols:
+            payload["question"] = question
+        elif "doubt_text" in cols:
+            payload["doubt_text"] = question
+        elif "query" in cols:
+            payload["query"] = question
+
+        if "ai_answer" in cols:
+            payload["ai_answer"] = ai_answer
+        elif "answer" in cols:
+            payload["answer"] = ai_answer
+        elif "ai_response" in cols:
+            payload["ai_response"] = ai_answer
+
+        if "is_escalated" in cols:
+            payload["is_escalated"] = is_escalated
+        if "escalated" in cols:
+            payload["escalated"] = is_escalated
+        if "status" in cols:
+            payload["status"] = "escalated" if is_escalated else "ai_answered"
+
+        try:
+            ins = supabase.table("doubts").insert(payload).execute()
+            if ins.data:
+                return ins.data[0], ""
+        except Exception as exc:
+            return {}, str(exc)
+
+    last_err = ""
+    for candidate in (
+        {"user_id": uid, "module_id": typed_mid, "question": question, "ai_answer": ai_answer, "is_escalated": is_escalated},
+        {"user_id": uid, "module_id": typed_mid, "question": question, "ai_answer": ai_answer, "escalated": is_escalated},
+        {"user_id": uid, "question": question, "ai_answer": ai_answer, "status": "escalated" if is_escalated else "open"},
+        {"student_id": uid, "question": question, "ai_answer": ai_answer, "escalated": is_escalated},
+        {"user_id": uid, "question": question, "ai_answer": ai_answer},
+    ):
+        clean_cand = {k: v for k, v in candidate.items() if v is not None}
+        try:
+            ins = supabase.table("doubts").insert(clean_cand).execute()
+            if ins.data:
+                return ins.data[0], ""
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    return {}, last_err
+
+
+def _mark_doubt_escalated(doubt_id: str) -> tuple[bool, str]:
+    cols, _ = _inspect_doubts_table()
+    if cols:
+        upd: dict = {}
+        if "is_escalated" in cols:
+            upd["is_escalated"] = True
+        if "escalated" in cols:
+            upd["escalated"] = True
+        if "status" in cols:
+            upd["status"] = "escalated"
+        if upd:
+            try:
+                supabase.table("doubts").update(upd).eq("id", str(doubt_id)).execute()
+                return True, ""
+            except Exception as exc:
+                return False, str(exc)
+
+    last_err = ""
+    for upd in (
+        {"is_escalated": True, "status": "escalated"},
+        {"escalated": True, "status": "escalated"},
+        {"is_escalated": True},
+        {"escalated": True},
+        {"status": "escalated"},
+    ):
+        try:
+            supabase.table("doubts").update(upd).eq("id", str(doubt_id)).execute()
+            return True, ""
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    return False, last_err
 
 
 def _get_hod_emails() -> list[str]:
@@ -111,30 +214,23 @@ def _send_hod_notification(
 ) -> tuple[bool, str]:
     recipients = _get_hod_emails()
     if not recipients:
-        return False, "No HOD_EMAIL configured in Render environment variables."
+        return False, "No HOD_EMAIL configured on Render."
 
     subject = f"[Quantum Silicon] Student Doubt — {student_name} ({roll_number or 'ECE'})"
     text_body = (
         f"Hello HOD,\n\n"
-        f"A student has asked a doubt to HOD on the Quantum Silicon Academic Portal:\n\n"
-        f"Student Name : {student_name}\n"
-        f"Roll Number  : {roll_number or 'N/A'}\n"
-        f"Student Email: {student_email or 'N/A'}\n"
-        f"Module       : {module_title or 'Quantum Technologies'}\n\n"
-        f"Student Question:\n{question}\n\n"
-        f"Gemini AI Response:\n{ai_answer or 'N/A'}\n\n"
-        f"Reply in the HOD Dashboard:\nhttps://quantum-silicon.vercel.app/hod\n"
+        f"Student: {student_name} ({roll_number or 'ECE'})\n"
+        f"Email: {student_email or 'N/A'}\n"
+        f"Module: {module_title or 'Quantum Technologies'}\n\n"
+        f"Question:\n{question}\n\n"
+        f"Gemini AI Answer:\n{ai_answer or 'N/A'}\n\n"
+        f"Reply in HOD Dashboard: https://quantum-silicon.vercel.app/hod\n"
     )
-
     html_body = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; border: 1px solid #e4e4e7; border-radius: 10px; padding: 20px;">
       <h2 style="color: #b45309; margin-top: 0;">Quantum Silicon — Student Doubt for HOD</h2>
-      <p>A student has forwarded a doubt after reviewing the Gemini AI answer:</p>
-      <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
-        <tr><td style="padding: 6px; font-weight: bold;">Student:</td><td style="padding: 6px;">{student_name} ({roll_number or 'ECE'})</td></tr>
-        <tr><td style="padding: 6px; font-weight: bold;">Email:</td><td style="padding: 6px;">{student_email or 'N/A'}</td></tr>
-        <tr><td style="padding: 6px; font-weight: bold;">Module:</td><td style="padding: 6px;">{module_title or 'Quantum Technologies'}</td></tr>
-      </table>
+      <p><strong>Student:</strong> {student_name} ({roll_number or 'ECE'}) | {student_email or 'N/A'}</p>
+      <p><strong>Module:</strong> {module_title or 'Quantum Technologies'}</p>
       <div style="background: #fefce8; border-left: 4px solid #eab308; padding: 12px; margin-bottom: 14px;">
         <strong>Student Question:</strong><br/>{question}
       </div>
@@ -213,7 +309,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
         f"• **Point Title:** Short, clear explanation.\n"
         f"3. NEVER use LaTeX commands or dollar signs (NO $, $$, \\frac, \\hbar, \\Psi, \\Delta, \\partial, \\rangle) and NEVER use ### headings.\n"
         f"4. Write equations only in plain readable Unicode (e.g., E = h·ν, Δx · Δp ≥ ħ/2, |ψ⟩ = α|0⟩ + β|1⟩, E_n = n²h² / 8mL²).\n"
-        f"5. Keep the entire response concise (120–170 words) and easy to read."
+        f"5. Keep the entire response concise (120–170 words)."
     )
 
     client = genai.Client(api_key=gemini_key)
@@ -231,10 +327,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
     for model_name in candidate_models:
         tried.add(model_name)
         try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-            )
+            response = client.models.generate_content(model=model_name, contents=prompt)
             if response and response.text:
                 return _clean_ai_text(response.text), model_name
         except Exception as exc:
@@ -254,10 +347,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
         discovered.sort(key=lambda n: ("flash" not in n.lower(), n))
         for model_name in discovered[:4]:
             try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                )
+                response = client.models.generate_content(model=model_name, contents=prompt)
                 if response and response.text:
                     return _clean_ai_text(response.text), model_name
             except Exception as exc:
@@ -274,51 +364,31 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
     )
 
 
-def _insert_doubt_row(uid: str, module_id: str | None, question: str, ai_answer: str, is_escalated: bool) -> dict:
-    for row_candidate in (
-        {
-            "user_id": uid,
-            "module_id": module_id,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": is_escalated,
-        },
-        {
-            "user_id": uid,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": is_escalated,
-        },
-        {
-            "student_id": uid,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": is_escalated,
-        },
-    ):
-        try:
-            ins = supabase.table("doubts").insert(row_candidate).execute()
-            if ins.data:
-                return ins.data[0]
-        except Exception:
-            continue
-    return {}
-
-
 @router.get("")
 @router.get("/")
 @router.get("/my")
 def list_student_doubts(current_user: dict = Depends(get_current_user)):
     uid = str(current_user.get("id") or "")
     try:
-        res = supabase.table("doubts").select("*").eq("user_id", uid).order("created_at", desc=True).execute()
-        return res.data or []
+        res = supabase.table("doubts").select("*").execute()
+        rows = [
+            r for r in (res.data or [])
+            if str(r.get("user_id") or r.get("student_id") or "") == uid
+        ]
+        rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        return [
+            {
+                **r,
+                "question": r.get("question") or r.get("doubt_text") or "",
+                "ai_answer": r.get("ai_answer") or r.get("answer") or "",
+                "is_escalated": bool(r.get("is_escalated"))
+                or bool(r.get("escalated"))
+                or str(r.get("status") or "").lower() == "escalated",
+            }
+            for r in rows
+        ]
     except Exception:
-        try:
-            res = supabase.table("doubts").select("*").execute()
-            return [r for r in (res.data or []) if str(r.get("user_id") or r.get("student_id")) == uid]
-        except Exception:
-            return []
+        return []
 
 
 @router.post("")
@@ -344,7 +414,7 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
     ai_answer, model_used = _generate_gemini_answer(question, module_title)
 
     uid = str(current_user.get("id") or "")
-    saved = _insert_doubt_row(uid, module_id, question, ai_answer, escalate_now)
+    saved, db_err = _insert_doubt_row(uid, module_id, question, ai_answer, escalate_now)
 
     email_sent = False
     email_info = ""
@@ -367,6 +437,8 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
         "ai_answer": ai_answer,
         "model_used": model_used,
         "is_escalated": escalate_now,
+        "db_saved": bool(saved),
+        "db_error": db_err,
         "email_sent": email_sent,
         "email_status": email_info,
     }
@@ -389,23 +461,18 @@ def escalate_doubt_payload(payload: dict = Body(...), current_user: dict = Depen
         except Exception:
             pass
 
+    db_saved = False
+    db_err = ""
     if doubt_row:
         question = question or str(doubt_row.get("question") or doubt_row.get("doubt_text") or "")
-        ai_answer = ai_answer or str(doubt_row.get("ai_answer") or "")
+        ai_answer = ai_answer or str(doubt_row.get("ai_answer") or doubt_row.get("answer") or "")
         module_id = module_id or doubt_row.get("module_id")
-        for update_payload in (
-            {"is_escalated": True, "status": "escalated"},
-            {"is_escalated": True},
-        ):
-            try:
-                supabase.table("doubts").update(update_payload).eq("id", str(doubt_id)).execute()
-                break
-            except Exception:
-                continue
+        db_saved, db_err = _mark_doubt_escalated(str(doubt_id))
     elif question:
         uid = str(current_user.get("id") or "")
-        saved = _insert_doubt_row(uid, module_id, question, ai_answer, True)
+        saved, db_err = _insert_doubt_row(uid, module_id, question, ai_answer, True)
         doubt_id = saved.get("id")
+        db_saved = bool(saved)
     else:
         raise HTTPException(status_code=400, detail="Doubt details missing.")
 
@@ -430,6 +497,8 @@ def escalate_doubt_payload(payload: dict = Body(...), current_user: dict = Depen
         "status": "escalated",
         "id": doubt_id,
         "is_escalated": True,
+        "db_saved": db_saved,
+        "db_error": db_err,
         "email_sent": email_sent,
         "email_status": email_info,
     }
