@@ -22,18 +22,44 @@ function saveStoredId(key, id) {
 }
 
 function toEmbedUrl(url) {
-  if (!url) return "";
-  if (url.includes("/embed/")) return url;
-  const shortMatch = url.match(/youtu\.be\/([^?&]+)/);
+  const clean = String(url || "").trim();
+  if (!clean) return "";
+  if (clean.includes("/embed/")) return clean;
+  const shortMatch = clean.match(/youtu\.be\/([^?&/]+)/);
   if (shortMatch) return `https://www.youtube.com/embed/${shortMatch[1]}`;
-  const watchMatch = url.match(/[?&]v=([^&]+)/);
+  const liveMatch = clean.match(/youtube\.com\/live\/([^?&/]+)/);
+  if (liveMatch) return `https://www.youtube.com/embed/${liveMatch[1]}`;
+  const watchMatch = clean.match(/[?&]v=([^&]+)/);
   if (watchMatch) return `https://www.youtube.com/embed/${watchMatch[1]}`;
-  return url;
+  return clean;
+}
+
+function extractVideoUrl(mod) {
+  if (!mod) return "";
+  const firstLecture =
+    Array.isArray(mod.lectures) && mod.lectures.length > 0 ? mod.lectures[0] : {};
+
+  return (
+    mod.youtube_url ||
+    mod.video_url ||
+    mod.youtube_link ||
+    mod.lecture_url ||
+    mod.video_link ||
+    mod.url ||
+    firstLecture.youtube_url ||
+    firstLecture.video_url ||
+    firstLecture.youtube_link ||
+    firstLecture.lecture_url ||
+    firstLecture.url ||
+    ""
+  );
 }
 
 export default function Lesson() {
   const { moduleId } = useParams();
   const [moduleData, setModuleData] = useState(null);
+  const [lectures, setLectures] = useState([]);
+  const [activeIdx, setActiveIdx] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [isViewed, setIsViewed] = useState(false);
@@ -46,16 +72,31 @@ export default function Lesson() {
     async function loadLesson() {
       setLoading(true);
       setError("");
+      setActiveIdx(0);
       try {
-        const mod = await apiRequest(`/modules/${moduleId}`);
+        const [mod, lecsRes] = await Promise.all([
+          apiRequest(`/modules/${moduleId}`),
+          apiRequest(`/modules/${moduleId}/lectures`).catch(() => []),
+        ]);
         if (!active) return;
+
+        const lectureList =
+          Array.isArray(mod?.lectures) && mod.lectures.length > 0
+            ? mod.lectures
+            : Array.isArray(lecsRes)
+            ? lecsRes
+            : [];
+
         setModuleData(mod);
+        setLectures(lectureList);
 
         const viewedSet = getStoredIds("viewed_modules");
         const passedSet = getStoredIds("passed_modules");
 
         const viewed =
-          Boolean(mod?.is_viewed || mod?.viewed) || viewedSet.has(String(moduleId));
+          Boolean(mod?.is_viewed || mod?.viewed) ||
+          lectureList.some((l) => l?.is_viewed || l?.watched || l?.is_completed) ||
+          viewedSet.has(String(moduleId));
         const passed =
           Boolean(mod?.is_completed || mod?.completed || mod?.passed) ||
           passedSet.has(String(moduleId));
@@ -81,12 +122,11 @@ export default function Lesson() {
     saveStoredId("viewed_modules", moduleId);
     setIsViewed(true);
 
-    // Sync with backend if endpoint exists, without blocking UI
     try {
       await apiRequest(`/modules/${moduleId}/view`, { method: "POST" });
     } catch {
       try {
-        await apiRequest(`/modules/${moduleId}/mark-viewed`, { method: "POST" });
+        await apiRequest(`/modules/${moduleId}/complete`, { method: "POST" });
       } catch {
         // Local persistence already updated
       }
@@ -116,8 +156,19 @@ export default function Lesson() {
     );
   }
 
-  const embedUrl = toEmbedUrl(moduleData.video_url || moduleData.youtube_url);
-  const pdfUrl = moduleData.pdf_url || moduleData.notes_url;
+  const activeLecture = lectures[activeIdx] || {};
+  const rawVideoUrl =
+    activeLecture.youtube_url ||
+    activeLecture.video_url ||
+    activeLecture.youtube_link ||
+    activeLecture.lecture_url ||
+    activeLecture.url ||
+    extractVideoUrl(moduleData);
+
+  const embedUrl = toEmbedUrl(rawVideoUrl);
+  const unitNum = moduleData.unit_number || moduleData.order_index || moduleId;
+  const pdfUrl =
+    moduleData.pdf_url || moduleData.notes_url || `/module${unitNum}_notes.pdf`;
   const isCompleted = isViewed && isQuizPassed;
 
   return (
@@ -141,7 +192,7 @@ export default function Lesson() {
               letterSpacing: "0.8px",
             }}
           >
-            UNIT {moduleData.unit_number || moduleData.order_index || moduleId} • LECTURE &amp; NOTES
+            UNIT {unitNum} • LECTURE &amp; NOTES
           </span>
           <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>{moduleData.title}</h2>
         </div>
@@ -160,6 +211,27 @@ export default function Lesson() {
         </div>
       </div>
 
+      {/* Multiple Lecture Selector (if module has >1 video) */}
+      {lectures.length > 1 && (
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "14px" }}>
+          {lectures.map((lec, idx) => (
+            <button
+              key={lec.id || idx}
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                borderColor: idx === activeIdx ? "#eab308" : "rgba(255,255,255,0.14)",
+                color: idx === activeIdx ? "#eab308" : "#e4e4e7",
+                fontSize: "13px",
+              }}
+              onClick={() => setActiveIdx(idx)}
+            >
+              {lec.title || `Lecture ${idx + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Video Player Card */}
       <div className="card" style={{ marginBottom: "20px" }}>
         {embedUrl ? (
@@ -175,7 +247,7 @@ export default function Lesson() {
           >
             <iframe
               src={embedUrl}
-              title={moduleData.title}
+              title={activeLecture.title || moduleData.title}
               style={{
                 position: "absolute",
                 top: 0,
@@ -189,7 +261,10 @@ export default function Lesson() {
             />
           </div>
         ) : (
-          <p style={{ color: "#a1a1aa" }}>No lecture video attached to this module.</p>
+          <p style={{ color: "#a1a1aa" }}>
+            No YouTube URL found in Supabase for this module. Add the YouTube URL in the{" "}
+            <code>youtube_url</code> column of the <code>modules</code> table.
+          </p>
         )}
 
         {/* Mark as Viewed + Quiz Action Bar */}
@@ -258,56 +333,49 @@ export default function Lesson() {
       </div>
 
       {/* Reference Notes PDF Card */}
-      {pdfUrl && (
-        <div className="card">
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "14px",
-              flexWrap: "wrap",
-              gap: "10px",
-            }}
-          >
-            <div>
-              <span
-                style={{
-                  fontSize: "11px",
-                  fontWeight: 700,
-                  color: "#eab308",
-                  letterSpacing: "0.7px",
-                }}
-              >
-                LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
-              </span>
-              <h3 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
-                Unit {moduleData.unit_number || moduleData.order_index || moduleId} Reference Notes (PDF)
-              </h3>
-            </div>
-            <a
-              href={pdfUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="btn"
+      <div className="card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "14px",
+            flexWrap: "wrap",
+            gap: "10px",
+          }}
+        >
+          <div>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                color: "#eab308",
+                letterSpacing: "0.7px",
+              }}
             >
-              Open PDF Fullscreen ↗
-            </a>
+              LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
+            </span>
+            <h3 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
+              Unit {unitNum} Reference Notes (PDF)
+            </h3>
           </div>
-
-          <iframe
-            src={pdfUrl}
-            title="Lecture Reference Notes"
-            style={{
-              width: "100%",
-              height: "540px",
-              border: "1px solid rgba(255,255,255,0.1)",
-              borderRadius: "8px",
-              background: "#18181b",
-            }}
-          />
+          <a href={pdfUrl} target="_blank" rel="noreferrer" className="btn">
+            Open PDF Fullscreen ↗
+          </a>
         </div>
-      )}
+
+        <iframe
+          src={pdfUrl}
+          title="Lecture Reference Notes"
+          style={{
+            width: "100%",
+            height: "540px",
+            border: "1px solid rgba(255,255,255,0.1)",
+            borderRadius: "8px",
+            background: "#18181b",
+          }}
+        />
+      </div>
     </div>
   );
 }
