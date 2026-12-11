@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
@@ -21,7 +21,7 @@ function toEmbedUrl(rawUrl) {
   return url;
 }
 
-function getLocalCompletedSet(key) {
+function getLocalSet(key) {
   try {
     const arr = JSON.parse(localStorage.getItem(key) || "[]");
     return new Set(Array.isArray(arr) ? arr.map(String) : []);
@@ -30,9 +30,9 @@ function getLocalCompletedSet(key) {
   }
 }
 
-function addLocalCompleted(key, id) {
+function saveLocalId(key, id) {
   if (!id) return;
-  const set = getLocalCompletedSet(key);
+  const set = getLocalSet(key);
   set.add(String(id));
   localStorage.setItem(key, JSON.stringify([...set]));
 }
@@ -64,14 +64,15 @@ function normalizeQuestion(q, idx) {
 export default function ModuleDetail() {
   const params = useParams();
   const navigate = useNavigate();
+  const quizSectionRef = useRef(null);
   const moduleId = String(params.id || params.moduleId || "");
 
   const [mod, setMod] = useState(null);
   const [allModules, setAllModules] = useState([]);
   const [lectures, setLectures] = useState([]);
   const [activeLectureIdx, setActiveLectureIdx] = useState(0);
-  const [completedLectureIds, setCompletedLectureIds] = useState(() =>
-    getLocalCompletedSet("completed_lectures")
+  const [watchedIds, setWatchedIds] = useState(() =>
+    getLocalSet("watched_lectures")
   );
 
   const [questions, setQuestions] = useState([]);
@@ -79,7 +80,7 @@ export default function ModuleDetail() {
   const [quizResult, setQuizResult] = useState(null);
   const [submittingQuiz, setSubmittingQuiz] = useState(false);
 
-  const [markingComplete, setMarkingComplete] = useState(false);
+  const [markingWatched, setMarkingWatched] = useState(false);
   const [statusBanner, setStatusBanner] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -97,9 +98,10 @@ export default function ModuleDetail() {
       setActiveLectureIdx(0);
 
       try {
-        const [detailRes, allModsRes] = await Promise.all([
+        const [detailRes, allModsRes, quizRes] = await Promise.all([
           apiRequest(`/modules/${moduleId}`),
           apiRequest("/modules/").catch(() => []),
+          apiRequest(`/quiz/${moduleId}`).catch(() => []),
         ]);
         if (!active) return;
 
@@ -117,25 +119,34 @@ export default function ModuleDetail() {
                   title: detailRes?.title || "Module Lecture",
                   youtube_url:
                     detailRes?.youtube_url || detailRes?.video_url || "",
-                  is_completed: Boolean(detailRes?.is_completed),
+                  is_watched: Boolean(
+                    detailRes?.is_watched || detailRes?.is_completed
+                  ),
                 },
               ];
 
         setLectures(rawLectures);
 
-        const localDone = getLocalCompletedSet("completed_lectures");
+        const localDone = getLocalSet("watched_lectures");
         rawLectures.forEach((l) => {
-          if (l?.is_completed || l?.completed) localDone.add(String(l.id));
+          if (l?.is_watched || l?.watched || l?.is_completed) {
+            localDone.add(String(l.id));
+          }
         });
-        if (detailRes?.is_completed) {
+        if (detailRes?.is_watched || detailRes?.is_completed) {
           localDone.add(moduleId);
           rawLectures.forEach((l) => localDone.add(String(l.id)));
         }
-        setCompletedLectureIds(localDone);
+        setWatchedIds(localDone);
 
-        const rawQs = Array.isArray(detailRes?.questions)
-          ? detailRes.questions
-          : [];
+        const rawQs =
+          Array.isArray(detailRes?.questions) && detailRes.questions.length > 0
+            ? detailRes.questions
+            : Array.isArray(quizRes)
+            ? quizRes
+            : Array.isArray(quizRes?.questions)
+            ? quizRes.questions
+            : [];
         setQuestions(rawQs.map(normalizeQuestion));
       } catch (err) {
         if (active) setError(err.message || "Failed to load module details.");
@@ -153,50 +164,57 @@ export default function ModuleDetail() {
   const activeLecture = lectures[activeLectureIdx] || lectures[0] || null;
   const activeLectureId = String(activeLecture?.id || moduleId);
 
-  const isLectureCompleted = (lec) =>
+  const isLectureWatched = (lec) =>
     Boolean(
-      lec?.is_completed ||
-        lec?.completed ||
-        completedLectureIds.has(String(lec?.id)) ||
-        completedLectureIds.has(moduleId)
+      lec?.is_watched ||
+        lec?.watched ||
+        lec?.is_completed ||
+        watchedIds.has(String(lec?.id)) ||
+        watchedIds.has(moduleId)
     );
 
-  const completedLecturesCount = lectures.filter(isLectureCompleted).length;
-  const allLecturesDone =
-    lectures.length > 0 && completedLecturesCount === lectures.length;
-  const currentLectureDone = activeLecture
-    ? isLectureCompleted(activeLecture)
-    : false;
+  const watchedCount = lectures.filter(isLectureWatched).length;
+  const allWatched = lectures.length > 0 && watchedCount === lectures.length;
+  const currentWatched = activeLecture ? isLectureWatched(activeLecture) : false;
 
-  const nextModule = useMemo(() => {
+  const moduleIndex = useMemo(() => {
     const idx = allModules.findIndex((m) => String(m.id) === moduleId);
-    if (idx >= 0 && idx + 1 < allModules.length) {
-      return allModules[idx + 1];
-    }
-    return null;
+    return idx >= 0 ? idx : 0;
   }, [allModules, moduleId]);
 
-  async function handleMarkAsCompleted() {
-    setMarkingComplete(true);
+  const unitNumber =
+    Number(mod?.unit_number || mod?.order_index || moduleIndex + 1) || 1;
+
+  const pdfUrl =
+    mod?.pdf_url || mod?.notes_url || `/module${unitNumber}_notes.pdf`;
+
+  const nextModule = useMemo(() => {
+    if (moduleIndex >= 0 && moduleIndex + 1 < allModules.length) {
+      return allModules[moduleIndex + 1];
+    }
+    return null;
+  }, [allModules, moduleIndex]);
+
+  async function handleMarkAsWatched() {
+    setMarkingWatched(true);
     setStatusBanner("");
     try {
       await apiRequest(
-        `/modules/${moduleId}/lectures/${activeLectureId}/complete`,
+        `/modules/${moduleId}/lectures/${activeLectureId}/watch`,
         { method: "POST" }
       ).catch(() =>
-        apiRequest(`/modules/${moduleId}/complete`, {
+        apiRequest(`/modules/${moduleId}/watch`, {
           method: "POST",
           body: JSON.stringify({ lecture_id: activeLectureId }),
         })
       );
     } finally {
-      addLocalCompleted("completed_lectures", activeLectureId);
+      saveLocalId("watched_lectures", activeLectureId);
       if (lectures.length <= 1) {
-        addLocalCompleted("completed_lectures", moduleId);
-        addLocalCompleted("passed_modules", moduleId);
+        saveLocalId("watched_lectures", moduleId);
       }
 
-      setCompletedLectureIds((prev) => {
+      setWatchedIds((prev) => {
         const next = new Set(prev);
         next.add(activeLectureId);
         if (lectures.length <= 1) next.add(moduleId);
@@ -205,15 +223,19 @@ export default function ModuleDetail() {
 
       setLectures((prev) =>
         prev.map((l, i) =>
-          i === activeLectureIdx ? { ...l, is_completed: true } : l
+          i === activeLectureIdx
+            ? { ...l, is_watched: true, is_completed: true }
+            : l
         )
       );
 
-      setMarkingComplete(false);
-      setStatusBanner("Lecture marked as completed ✓");
+      setMarkingWatched(false);
+      setStatusBanner("Lecture marked as watched ✓ — Quiz section unlocked below.");
 
       if (activeLectureIdx + 1 < lectures.length) {
         setActiveLectureIdx((i) => i + 1);
+      } else if (quizSectionRef.current) {
+        quizSectionRef.current.scrollIntoView({ behavior: "smooth" });
       }
     }
   }
@@ -228,7 +250,7 @@ export default function ModuleDetail() {
       let score = 0;
       const answersPayload = {};
 
-      questions.forEach((q, idx) => {
+      questions.forEach((q) => {
         const chosen = selectedAnswers[q.id];
         answersPayload[String(q.id)] = chosen;
         if (Number(chosen) === Number(q.correct_option_index)) {
@@ -257,8 +279,8 @@ export default function ModuleDetail() {
       const finalPassed = apiRes?.passed ?? finalPct >= 80;
 
       if (finalPassed) {
-        addLocalCompleted("passed_modules", moduleId);
-        addLocalCompleted("completed_lectures", moduleId);
+        saveLocalId("passed_modules", moduleId);
+        saveLocalId("watched_lectures", moduleId);
         await apiRequest(`/modules/${moduleId}/complete`, {
           method: "POST",
         }).catch(() => {});
@@ -295,7 +317,7 @@ export default function ModuleDetail() {
 
   return (
     <div className="container">
-      {/* Top Header Bar */}
+      {/* Top Bar */}
       <div
         style={{
           display: "flex",
@@ -315,10 +337,10 @@ export default function ModuleDetail() {
               letterSpacing: "0.8px",
             }}
           >
-            MODULE LECTURES • {completedLecturesCount} / {lectures.length} COMPLETED
+            MODULE LECTURES • {watchedCount} / {lectures.length} WATCHED
           </span>
           <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
-            {mod?.title || "Course Module"}
+            {mod?.title || `Module ${unitNumber}`}
           </h2>
         </div>
 
@@ -347,7 +369,7 @@ export default function ModuleDetail() {
         </div>
       )}
 
-      {/* Lecture Selector Pills (when module has multiple lectures) */}
+      {/* Lecture Pills (if multiple lectures exist) */}
       {lectures.length > 1 && (
         <div
           style={{
@@ -358,7 +380,7 @@ export default function ModuleDetail() {
           }}
         >
           {lectures.map((lec, idx) => {
-            const done = isLectureCompleted(lec);
+            const done = isLectureWatched(lec);
             const active = idx === activeLectureIdx;
             return (
               <button
@@ -384,9 +406,9 @@ export default function ModuleDetail() {
         </div>
       )}
 
-      {/* Video Player + Always-Visible "Mark as Completed" Bar */}
+      {/* Video Player + Mark as Watched Bar */}
       <div className="card" style={{ marginBottom: "20px" }}>
-        {embedUrl ? (
+        {embedUrl && (
           <div
             style={{
               position: "relative",
@@ -413,13 +435,8 @@ export default function ModuleDetail() {
               allowFullScreen
             />
           </div>
-        ) : (
-          <p style={{ color: "#a1a1aa", marginTop: 0 }}>
-            {mod?.description || "Review the module notes below and mark as completed."}
-          </p>
         )}
 
-        {/* Action Footer Directly Below Video */}
         <div
           style={{
             display: "flex",
@@ -445,20 +462,30 @@ export default function ModuleDetail() {
               type="button"
               className="btn"
               style={{
-                background: currentLectureDone ? "#16a34a" : undefined,
+                background: currentWatched ? "#16a34a" : undefined,
                 color: "#ffffff",
               }}
-              disabled={markingComplete}
-              onClick={handleMarkAsCompleted}
+              disabled={markingWatched}
+              onClick={handleMarkAsWatched}
             >
-              {markingComplete
+              {markingWatched
                 ? "Saving..."
-                : currentLectureDone
-                ? "Marked as Completed ✓"
-                : "Mark as Completed ✓"}
+                : currentWatched
+                ? "Watched ✓"
+                : "Mark as Watched ✓"}
             </button>
 
-            {(allLecturesDone || currentLectureDone) &&
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() =>
+                quizSectionRef.current?.scrollIntoView({ behavior: "smooth" })
+              }
+            >
+              Take Quiz ↓
+            </button>
+
+            {(allWatched || currentWatched) &&
               (nextModule ? (
                 <button
                   type="button"
@@ -481,10 +508,71 @@ export default function ModuleDetail() {
         </div>
       </div>
 
-      {/* Module Assessment Quiz */}
-      {questions.length > 0 && (
-        <div className="card">
-          <div style={{ marginBottom: "14px" }}>
+      {/* Preserved Lecture PDF Notes Section */}
+      <div className="card" style={{ marginBottom: "20px" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "14px",
+            flexWrap: "wrap",
+            gap: "10px",
+          }}
+        >
+          <div>
+            <span
+              style={{
+                fontSize: "11.5px",
+                fontWeight: 700,
+                color: "#eab308",
+                letterSpacing: "0.8px",
+              }}
+            >
+              LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
+            </span>
+            <h3 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
+              Unit {unitNumber} Reference Notes (PDF)
+            </h3>
+          </div>
+
+          <a
+            href={pdfUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn"
+            style={{ background: "#eab308", color: "#09090b", fontWeight: 700 }}
+          >
+            Open PDF Fullscreen ↗
+          </a>
+        </div>
+
+        <iframe
+          src={pdfUrl}
+          title={`Unit ${unitNumber} Reference Notes`}
+          style={{
+            width: "100%",
+            height: "520px",
+            border: "1px solid rgba(255,255,255,0.12)",
+            borderRadius: "8px",
+            background: "#18181b",
+          }}
+        />
+      </div>
+
+      {/* Module Assessment Quiz Section */}
+      <div ref={quizSectionRef} className="card">
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            marginBottom: "14px",
+            flexWrap: "wrap",
+            gap: "8px",
+          }}
+        >
+          <div>
             <span
               style={{
                 fontSize: "12px",
@@ -496,10 +584,35 @@ export default function ModuleDetail() {
               MODULE ASSESSMENT QUIZ • PASS SCORE: 80%
             </span>
             <h3 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
-              Knowledge Check ({questions.length} Questions)
+              Unit {unitNumber} Knowledge Check ({questions.length} Questions)
             </h3>
           </div>
 
+          {currentWatched && (
+            <span className="badge badge-green">Lecture Watched • Quiz Ready ✓</span>
+          )}
+        </div>
+
+        {questions.length === 0 ? (
+          <div>
+            <p style={{ color: "#a1a1aa", marginTop: 0 }}>
+              No quiz questions are currently configured for this module.
+            </p>
+            {nextModule ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => navigate(`/modules/${nextModule.id}`)}
+              >
+                Continue to Next Module →
+              </button>
+            ) : (
+              <Link to="/certificate" className="btn">
+                Claim Your Certificate 🎓
+              </Link>
+            )}
+          </div>
+        ) : (
           <form onSubmit={handleSubmitQuiz}>
             <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
               {questions.map((q, idx) => (
@@ -583,7 +696,7 @@ export default function ModuleDetail() {
                   style={{ fontSize: "13px", padding: "6px 12px" }}
                 >
                   Score: {quizResult.score}/{quizResult.total} ({quizResult.percentage}%) —{" "}
-                  {quizResult.passed ? "Passed ✓" : "Score 80%+ to Pass"}
+                  {quizResult.passed ? "Passed ✓" : "Score at least 80% to Pass"}
                 </span>
               )}
 
@@ -594,7 +707,7 @@ export default function ModuleDetail() {
                     className="btn"
                     onClick={() => navigate(`/modules/${nextModule.id}`)}
                   >
-                    Continue to Next Module →
+                    Next Module →
                   </button>
                 ) : (
                   <Link to="/certificate" className="btn">
@@ -603,8 +716,8 @@ export default function ModuleDetail() {
                 ))}
             </div>
           </form>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

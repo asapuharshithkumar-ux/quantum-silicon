@@ -11,6 +11,11 @@ import Quiz from "./pages/Quiz";
 import HelpDesk from "./pages/HelpDesk";
 import HodDashboard from "./pages/HodDashboard";
 import Certificate from "./pages/Certificate";
+import ModuleDetail from "./pages/ModuleDetail";
+
+// Inside <Routes>:
+<Route path="/modules/:id" element={<ModuleDetail />} />
+
 
 function AppNavbar({ profile, onLogout }) {
   const location = useLocation();

@@ -62,13 +62,12 @@ def _fetch_module_lectures(mod: dict, module_id: str) -> list[dict]:
             "title": mod.get("title") or "Module Lecture",
             "youtube_url": video_url,
             "video_url": video_url,
-            "notes": mod.get("notes") or mod.get("content") or mod.get("description") or "",
             "order_index": 1,
         }
     ]
 
 
-def _get_completed_lecture_ids(uid: str, module_id: str) -> set[str]:
+def _get_watched_ids(uid: str, module_id: str) -> set[str]:
     done: set[str] = set()
     if not uid:
         return done
@@ -81,9 +80,11 @@ def _get_completed_lecture_ids(uid: str, module_id: str) -> set[str]:
                 if r_mid is not None and str(r_mid) != str(module_id):
                     continue
                 is_done = (
-                    r.get("is_completed") is True
+                    r.get("is_watched") is True
+                    or r.get("watched") is True
+                    or r.get("is_completed") is True
                     or r.get("completed") is True
-                    or str(r.get("status") or "").lower() == "completed"
+                    or str(r.get("status") or "").lower() in ("watched", "completed")
                     or (r.get("lecture_id") is not None and r.get("is_completed") is not False)
                 )
                 if is_done:
@@ -97,12 +98,13 @@ def _get_completed_lecture_ids(uid: str, module_id: str) -> set[str]:
     return done
 
 
-def _save_lecture_completion(uid: str, module_id: str, lecture_id: str) -> bool:
+def _save_watched_state(uid: str, module_id: str, lecture_id: str) -> bool:
     if not uid:
         return False
 
     for table_name in ("lecture_progress", "user_progress", "module_progress", "progress"):
         for payload in (
+            {"user_id": uid, "module_id": str(module_id), "lecture_id": str(lecture_id), "is_watched": True, "is_completed": True},
             {"user_id": uid, "module_id": str(module_id), "lecture_id": str(lecture_id), "is_completed": True},
             {"user_id": uid, "module_id": str(module_id), "lecture_id": str(lecture_id), "completed": True},
             {"user_id": uid, "lecture_id": str(lecture_id), "is_completed": True},
@@ -220,16 +222,23 @@ def get_module_lectures_endpoint(module_id: str, current_user: dict = Depends(_o
 
     uid = str(current_user.get("id") or "")
     lectures = _fetch_module_lectures(mod, str(module_id))
-    completed_ids = _get_completed_lecture_ids(uid, str(module_id))
+    watched_ids = _get_watched_ids(uid, str(module_id))
 
     return [
         {
             **lec,
+            "is_watched": bool(
+                lec.get("is_watched")
+                or lec.get("watched")
+                or lec.get("is_completed")
+                or str(lec.get("id") or "") in watched_ids
+                or str(module_id) in watched_ids
+            ),
             "is_completed": bool(
                 lec.get("is_completed")
-                or lec.get("completed")
-                or str(lec.get("id") or "") in completed_ids
-                or str(module_id) in completed_ids
+                or lec.get("is_watched")
+                or str(lec.get("id") or "") in watched_ids
+                or str(module_id) in watched_ids
             ),
         }
         for lec in lectures
@@ -250,62 +259,76 @@ def get_module_detail(module_id: str, current_user: dict = Depends(_optional_use
 
     uid = str(current_user.get("id") or "")
     lectures = _fetch_module_lectures(mod, str(module_id))
-    completed_ids = _get_completed_lecture_ids(uid, str(module_id))
+    watched_ids = _get_watched_ids(uid, str(module_id))
 
     enriched_lectures = []
     for lec in lectures:
         lid = str(lec.get("id") or "")
         is_done = bool(
-            lec.get("is_completed")
-            or lec.get("completed")
-            or lid in completed_ids
-            or str(module_id) in completed_ids
+            lec.get("is_watched")
+            or lec.get("watched")
+            or lec.get("is_completed")
+            or lid in watched_ids
+            or str(module_id) in watched_ids
         )
-        enriched_lectures.append({**lec, "is_completed": is_done, "completed": is_done})
+        enriched_lectures.append(
+            {
+                **lec,
+                "is_watched": is_done,
+                "watched": is_done,
+                "is_completed": is_done,
+                "completed": is_done,
+            }
+        )
 
     questions = _fetch_module_questions(str(module_id))
-    mod_completed = any(l["is_completed"] for l in enriched_lectures)
+    mod_watched = any(l["is_watched"] for l in enriched_lectures)
 
     return {
         **mod,
-        "is_completed": mod_completed,
+        "is_watched": mod_watched,
+        "is_completed": mod_watched,
         "lectures": enriched_lectures,
-        "completed_lecture_ids": list(completed_ids),
+        "completed_lecture_ids": list(watched_ids),
         "questions": questions,
     }
 
 
+@router.post("/{module_id}/lectures/{lecture_id}/watch")
 @router.post("/{module_id}/lectures/{lecture_id}/complete")
 @router.put("/{module_id}/lectures/{lecture_id}/complete")
-def complete_module_lecture(
+def mark_lecture_watched(
     module_id: str,
     lecture_id: str,
     current_user: dict = Depends(get_current_user),
 ):
     uid = str(current_user.get("id") or "")
-    saved = _save_lecture_completion(uid, str(module_id), str(lecture_id))
+    saved = _save_watched_state(uid, str(module_id), str(lecture_id))
     return {
-        "status": "completed",
+        "status": "watched",
         "module_id": module_id,
         "lecture_id": lecture_id,
+        "is_watched": True,
         "is_completed": True,
         "saved": saved,
     }
 
 
+@router.post("/{module_id}/watch")
 @router.post("/{module_id}/complete")
 @router.put("/{module_id}/complete")
-def complete_entire_module(
+def mark_module_watched(
     module_id: str,
     payload: dict = Body(default={}),
     current_user: dict = Depends(get_current_user),
 ):
     uid = str(current_user.get("id") or "")
     lec_id = str((payload or {}).get("lecture_id") or module_id)
-    saved = _save_lecture_completion(uid, str(module_id), lec_id)
+    saved = _save_watched_state(uid, str(module_id), lec_id)
     return {
-        "status": "completed",
+        "status": "watched",
         "module_id": module_id,
+        "is_watched": True,
         "is_completed": True,
         "saved": saved,
     }
