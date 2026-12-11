@@ -114,7 +114,7 @@ def _fetch_all_doubts() -> list[dict]:
         is_esc = (
             bool(r.get("is_escalated"))
             or bool(r.get("escalated"))
-            or str(r.get("status") or "").strip().lower() in ("escalated", "pending_hod", "open")
+            or str(r.get("status") or "").strip().lower() in ("escalated", "pending_hod", "open", "answered", "replied")
         )
         hod_reply = str(r.get("hod_reply") or "").strip()
         ts = str(r.get("updated_at") or r.get("created_at") or "")
@@ -271,18 +271,32 @@ def reply_to_doubt(
         raise HTTPException(status_code=404, detail="Doubt not found.")
 
     cols = set(existing.keys())
-    upd: dict = {"hod_reply": reply_text}
+    base_upd: dict = {"hod_reply": reply_text}
     if "is_escalated" in cols:
-        upd["is_escalated"] = True
+        base_upd["is_escalated"] = True
     if "escalated" in cols:
-        upd["escalated"] = True
-    if "status" in cols:
-        upd["status"] = "resolved"
+        base_upd["escalated"] = True
 
-    try:
-        supabase.table("doubts").update(upd).eq("id", str(doubt_id)).execute()
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Failed to save HOD reply: {exc}")
+    candidates = []
+    if "status" in cols:
+        for valid_status in ("answered", "replied", "closed", "escalated"):
+            candidates.append({**base_upd, "status": valid_status})
+    candidates.append(base_upd)
+    candidates.append({"hod_reply": reply_text})
+
+    saved = False
+    last_err = ""
+    for cand in candidates:
+        try:
+            supabase.table("doubts").update(cand).eq("id", str(doubt_id)).execute()
+            saved = True
+            break
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+
+    if not saved:
+        raise HTTPException(status_code=500, detail=f"Failed to save HOD reply: {last_err}")
 
     profiles_by_id, modules_by_id = _lookup_maps()
     uid = str(existing.get("user_id") or existing.get("student_id") or "")
