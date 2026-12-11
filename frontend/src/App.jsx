@@ -10,6 +10,7 @@ import Lesson from "./pages/Lesson";
 import Quiz from "./pages/Quiz";
 import HelpDesk from "./pages/HelpDesk";
 import HodDashboard from "./pages/HodDashboard";
+import Certificate from "./pages/Certificate";
 
 function AppNavbar({ profile, onLogout }) {
   const location = useLocation();
@@ -134,6 +135,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/certificate" element={<Certificate />} />
         <Route path="/" element={<Home profile={profile} />} />
         <Route path="/learn" element={<LearnPage profile={profile} />} />
         <Route path="/community" element={<CommunityPage profile={profile} />} />
@@ -228,6 +230,7 @@ export default function App() {
         />
 
         <Route path="*" element={<Navigate to="/" replace />} />
+
       </Routes>
     </BrowserRouter>
   );
