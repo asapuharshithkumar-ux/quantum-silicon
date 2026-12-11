@@ -11,8 +11,17 @@ function normalizeList(payload) {
   return [];
 }
 
+function getStoredSet(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
 function getPassedModuleIds(attemptsPayload, progressPayload) {
-  const passedIds = new Set();
+  const passedIds = getStoredSet("passed_modules");
 
   const records = [
     ...normalizeList(attemptsPayload),
@@ -48,20 +57,12 @@ function getPassedModuleIds(attemptsPayload, progressPayload) {
     }
   });
 
-  try {
-    const cached = JSON.parse(localStorage.getItem("passed_modules") || "[]");
-    if (Array.isArray(cached)) {
-      cached.forEach((id) => passedIds.add(String(id)));
-    }
-  } catch {
-    // Ignore storage errors
-  }
-
   return passedIds;
 }
 
 export default function Modules({ profile }) {
   const [modules, setModules] = useState([]);
+  const [viewedIds, setViewedIds] = useState(new Set());
   const [passedIds, setPassedIds] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -84,19 +85,25 @@ export default function Modules({ profile }) {
         if (!active) return;
 
         const modList = normalizeList(modsRes);
-        const completedSet = getPassedModuleIds(
+        const viewedSet = getStoredSet("viewed_modules");
+        const quizPassedSet = getPassedModuleIds(
           [...normalizeList(attemptsA), ...normalizeList(attemptsB)],
           progressA || progressB
         );
 
         modList.forEach((m) => {
+          if (m?.is_viewed || m?.viewed) {
+            viewedSet.add(String(m.id));
+          }
           if (m?.is_completed || m?.completed || m?.passed) {
-            completedSet.add(String(m.id));
+            quizPassedSet.add(String(m.id));
+            viewedSet.add(String(m.id));
           }
         });
 
         setModules(modList);
-        setPassedIds(completedSet);
+        setViewedIds(viewedSet);
+        setPassedIds(quizPassedSet);
       } catch (err) {
         if (active) setError(err.message || "Failed to load course modules.");
       } finally {
@@ -110,10 +117,11 @@ export default function Modules({ profile }) {
     };
   }, []);
 
+  const isModuleCompleted = (id) =>
+    viewedIds.has(String(id)) && passedIds.has(String(id));
+
   const totalCount = modules.length;
-  const completedCount = modules.filter((m) =>
-    passedIds.has(String(m.id))
-  ).length;
+  const completedCount = modules.filter((m) => isModuleCompleted(m.id)).length;
   const allCompleted = totalCount > 0 && completedCount === totalCount;
 
   if (loading) {
@@ -197,7 +205,7 @@ export default function Modules({ profile }) {
               Congratulations{profile?.full_name ? `, ${profile.full_name}` : ""}! Your Certificate is Ready
             </h3>
             <p style={{ margin: 0, color: "#d4d4d8", fontSize: "13.5px" }}>
-              You have completed every module and assessment. Open your official Certificate of Achievement to customize and download it as a PDF.
+              You have viewed all lectures and passed every quiz. Open your official Certificate of Achievement to download it as a PDF.
             </p>
           </div>
           <Link to="/certificate" className="btn">
@@ -214,7 +222,10 @@ export default function Modules({ profile }) {
         }}
       >
         {modules.map((mod, idx) => {
-          const isDone = passedIds.has(String(mod.id));
+          const isViewed = viewedIds.has(String(mod.id));
+          const isQuizPassed = passedIds.has(String(mod.id));
+          const isDone = isViewed && isQuizPassed;
+
           return (
             <div
               key={mod.id}
@@ -248,7 +259,11 @@ export default function Modules({ profile }) {
                     UNIT {mod.unit_number || mod.order_index || idx + 1}
                   </span>
                   <span className={isDone ? "badge badge-green" : "badge"}>
-                    {isDone ? "Completed ✓" : "In Progress"}
+                    {isDone
+                      ? "Completed ✓"
+                      : isViewed
+                      ? "Viewed • Quiz Pending"
+                      : "Not Viewed"}
                   </span>
                 </div>
 
@@ -269,14 +284,16 @@ export default function Modules({ profile }) {
                 }}
               >
                 <Link to={`/modules/${mod.id}`} className="btn">
-                  {isDone ? "Review Module" : "Start Module"}
+                  {isDone ? "Review Module" : isViewed ? "Rewatch Lecture" : "Start Module"}
                 </Link>
-                <Link
-                  to={`/modules/${mod.id}/quiz`}
-                  className="btn btn-secondary"
-                >
-                  {isDone ? "Retake Quiz" : "Take Quiz"}
-                </Link>
+                {isViewed && (
+                  <Link
+                    to={`/modules/${mod.id}/quiz`}
+                    className="btn btn-secondary"
+                  >
+                    {isQuizPassed ? "Retake Quiz" : "Take Quiz"}
+                  </Link>
+                )}
               </div>
             </div>
           );

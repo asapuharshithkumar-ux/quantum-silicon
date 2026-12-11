@@ -240,3 +240,12 @@ export default function Quiz() {
     </div>
   );
 }
+function markModuleQuizPassed(moduleId) {
+  try {
+    const passed = new Set(JSON.parse(localStorage.getItem("passed_modules") || "[]").map(String));
+    passed.add(String(moduleId));
+    localStorage.setItem("passed_modules", JSON.stringify([...passed]));
+  } catch {
+    // Ignore storage errors
+  }
+}

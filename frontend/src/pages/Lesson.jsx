@@ -1,200 +1,124 @@
 import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
-const UNIT_VIDEO_MAP = {
-  1: "https://www.youtube.com/embed/8H5jdkVIpPc",
-  2: "https://www.youtube.com/embed/ofF2543BOcM",
-  3: "https://www.youtube.com/embed/b52RIdGbXps",
-};
-
-const UNIT_PDF_MAP = {
-  1: "/docs/module1_notes.pdf",
-  2: "/docs/module2_notes.pdf",
-  3: "/docs/module3_notes.pdf",
-};
-
-function detectUnitNumber(lesson, activeVideo) {
-  const orderIdx = Number(lesson?.order_index);
-  if (orderIdx === 1 || orderIdx === 2 || orderIdx === 3) {
-    return orderIdx;
+function getStoredIds(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
   }
-  const combined = `${lesson?.title || ""} ${activeVideo?.title || ""}`.toLowerCase();
-  if (
-    combined.includes("unit iii") ||
-    combined.includes("unit 3") ||
-    combined.includes("module 3") ||
-    combined.includes("building a quantum computer")
-  ) {
-    return 3;
-  }
-  if (
-    combined.includes("unit ii") ||
-    combined.includes("unit 2") ||
-    combined.includes("module 2") ||
-    combined.includes("theoretical structure of quantum")
-  ) {
-    return 2;
-  }
-  if (
-    combined.includes("introduction to quantum") ||
-    combined.includes("unit i") ||
-    combined.includes("unit 1") ||
-    combined.includes("module 1")
-  ) {
-    return 1;
-  }
-  return null;
 }
 
-function getEmbedUrl(videoObj, defaultVideoUrl) {
-  const raw =
-    videoObj?.resolved_video_url ||
-    videoObj?.youtube_video_id ||
-    videoObj?.youtube_url ||
-    videoObj?.video_url ||
-    videoObj?.embed_url ||
-    videoObj?.youtube_link ||
-    videoObj?.url ||
-    videoObj?.link ||
-    videoObj?.youtube_id ||
-    videoObj?.video_id ||
-    "";
-
-  const trimmed = String(raw).trim();
-  if (!trimmed) {
-    return defaultVideoUrl || "";
-  }
-
-  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
-    return `https://www.youtube.com/embed/${trimmed}`;
-  }
-
+function saveStoredId(key, id) {
   try {
-    if (trimmed.includes("youtube.com/embed/")) return trimmed;
-    const url = new URL(trimmed);
-    if (url.hostname.includes("youtu.be")) {
-      const id = url.pathname.replace("/", "").split("/")[0];
-      return id ? `https://www.youtube.com/embed/${id}` : trimmed;
-    }
-    const v = url.searchParams.get("v");
-    if (v) return `https://www.youtube.com/embed/${v}`;
-    if (url.pathname.includes("/shorts/")) {
-      const id = url.pathname.split("/shorts/")[1]?.split("/")[0];
-      return id ? `https://www.youtube.com/embed/${id}` : trimmed;
-    }
+    const set = getStoredIds(key);
+    set.add(String(id));
+    localStorage.setItem(key, JSON.stringify([...set]));
   } catch {
-    return trimmed;
+    // Ignore storage errors
   }
-  return trimmed;
+}
+
+function toEmbedUrl(url) {
+  if (!url) return "";
+  if (url.includes("/embed/")) return url;
+  const shortMatch = url.match(/youtu\.be\/([^?&]+)/);
+  if (shortMatch) return `https://www.youtube.com/embed/${shortMatch[1]}`;
+  const watchMatch = url.match(/[?&]v=([^&]+)/);
+  if (watchMatch) return `https://www.youtube.com/embed/${watchMatch[1]}`;
+  return url;
 }
 
 export default function Lesson() {
   const { moduleId } = useParams();
-  const [lesson, setLesson] = useState(null);
-  const [selectedIdx, setSelectedIdx] = useState(0);
-  const [selectedPdfIdx, setSelectedPdfIdx] = useState(0);
+  const [moduleData, setModuleData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [marking, setMarking] = useState(false);
   const [error, setError] = useState("");
+  const [isViewed, setIsViewed] = useState(false);
+  const [isQuizPassed, setIsQuizPassed] = useState(false);
+  const [markingViewed, setMarkingViewed] = useState(false);
 
   useEffect(() => {
     let active = true;
-    try {
-      sessionStorage.removeItem(`qs_lesson_cache_${moduleId}`);
-      sessionStorage.removeItem(`qs_lesson_v2_${moduleId}`);
-    } catch {
-      // Ignore storage errors
+
+    async function loadLesson() {
+      setLoading(true);
+      setError("");
+      try {
+        const mod = await apiRequest(`/modules/${moduleId}`);
+        if (!active) return;
+        setModuleData(mod);
+
+        const viewedSet = getStoredIds("viewed_modules");
+        const passedSet = getStoredIds("passed_modules");
+
+        const viewed =
+          Boolean(mod?.is_viewed || mod?.viewed) || viewedSet.has(String(moduleId));
+        const passed =
+          Boolean(mod?.is_completed || mod?.completed || mod?.passed) ||
+          passedSet.has(String(moduleId));
+
+        setIsViewed(viewed);
+        setIsQuizPassed(passed);
+      } catch (err) {
+        if (active) setError(err.message || "Failed to load module lesson.");
+      } finally {
+        if (active) setLoading(false);
+      }
     }
 
-    setLoading(true);
-    apiRequest(`/modules/${moduleId}`)
-      .then((data) => {
-        if (!active) return;
-        setLesson(data);
-        setSelectedIdx(0);
-        setSelectedPdfIdx(0);
-      })
-      .catch((err) => {
-        if (active) {
-          setError(err.message || "Unable to load lesson.");
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
+    loadLesson();
     return () => {
       active = false;
     };
   }, [moduleId]);
 
-  async function handleMarkComplete(videoId) {
-    setMarking(true);
-    setError("");
-    try {
-      await apiRequest(`/modules/${moduleId}/videos/${videoId}/complete`, {
-        method: "POST",
-      });
+  async function handleMarkAsViewed() {
+    if (isViewed || markingViewed) return;
+    setMarkingViewed(true);
+    saveStoredId("viewed_modules", moduleId);
+    setIsViewed(true);
 
-      setLesson((prev) => {
-        if (!prev) return prev;
-        const updatedVideos = (prev.videos || []).map((v) =>
-          String(v.id) === String(videoId) ? { ...v, completed: true } : v
-        );
-        try {
-          sessionStorage.removeItem("qs_modules_cache");
-        } catch {
-          // Ignore storage errors
-        }
-        return { ...prev, videos: updatedVideos };
-      });
-    } catch (err) {
-      setError(err.message || "Could not update video progress.");
+    // Sync with backend if endpoint exists, without blocking UI
+    try {
+      await apiRequest(`/modules/${moduleId}/view`, { method: "POST" });
+    } catch {
+      try {
+        await apiRequest(`/modules/${moduleId}/mark-viewed`, { method: "POST" });
+      } catch {
+        // Local persistence already updated
+      }
     } finally {
-      setMarking(false);
+      setMarkingViewed(false);
     }
   }
 
-  if (loading && !lesson) {
+  if (loading) {
     return (
       <div className="container">
-        <div className="card" style={{ color: "#eab308" }}>
-          Loading module video and PDF notes...
+        <div className="card" style={{ color: "#a1a1aa" }}>
+          Loading module lecture...
         </div>
       </div>
     );
   }
 
-  if (error && !lesson) {
+  if (error || !moduleData) {
     return (
       <div className="container">
-        <div className="error-text">{error}</div>
+        <div className="error-text">{error || "Module not found."}</div>
         <Link to="/modules" className="btn btn-secondary">
-          ← Back to Modules
+          Back to Modules
         </Link>
       </div>
     );
   }
 
-  const videos = lesson?.videos || [];
-  const notes = lesson?.notes || [];
-  const activeVideo = videos[selectedIdx] || videos[0] || null;
-  const activeNote = notes[selectedPdfIdx] || notes[0] || null;
-
-  const unitNum = detectUnitNumber(lesson, activeVideo);
-  const completedCount = videos.filter((v) => v.completed).length;
-  const allCompleted = videos.length > 0 && completedCount >= videos.length;
-  const embedUrl = getEmbedUrl(activeVideo, unitNum ? UNIT_VIDEO_MAP[unitNum] : "");
-
-  const rawPdfUrl =
-    activeNote?.resolved_pdf_url ||
-    activeNote?.pdf_url ||
-    activeNote?.file_url ||
-    activeNote?.document_url ||
-    activeNote?.url ||
-    lesson?.pdf_url ||
-    (unitNum ? UNIT_PDF_MAP[unitNum] : "");
+  const embedUrl = toEmbedUrl(moduleData.video_url || moduleData.youtube_url);
+  const pdfUrl = moduleData.pdf_url || moduleData.notes_url;
+  const isCompleted = isViewed && isQuizPassed;
 
   return (
     <div className="container">
@@ -203,253 +127,187 @@ export default function Lesson() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          marginBottom: "20px",
+          marginBottom: "16px",
           flexWrap: "wrap",
           gap: "12px",
         }}
       >
         <div>
-          <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308", letterSpacing: "0.8px" }}>
-            MODULE LECTURES • {completedCount} / {videos.length} COMPLETED
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#eab308",
+              letterSpacing: "0.8px",
+            }}
+          >
+            UNIT {moduleData.unit_number || moduleData.order_index || moduleId} • LECTURE &amp; NOTES
           </span>
-          <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
-            {lesson?.title || "Quantum Technologies Module"}
-          </h2>
+          <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>{moduleData.title}</h2>
         </div>
 
-        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+          <span className={isCompleted ? "badge badge-green" : "badge"}>
+            {isCompleted
+              ? "Module Completed ✓"
+              : isViewed
+              ? "Video Viewed • Quiz Pending"
+              : "Step 1: Watch Lecture"}
+          </span>
           <Link to="/modules" className="btn btn-secondary">
-            ← All Modules
+            All Modules
           </Link>
-          <Link to="/help-desk" className="btn">
-            Ask AI Help Desk
-          </Link>
-          {allCompleted && (
-            <Link to={`/modules/${moduleId}/quiz`} className="btn btn-success">
-              Take Module Quiz →
-            </Link>
-          )}
         </div>
       </div>
 
-      {error && <div className="error-text">{error}</div>}
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: videos.length > 1 ? "1.65fr 0.8fr" : "1fr",
-          gap: "20px",
-          alignItems: "start",
-        }}
-      >
-        <div className="card" style={{ marginBottom: 0 }}>
+      {/* Video Player Card */}
+      <div className="card" style={{ marginBottom: "20px" }}>
+        {embedUrl ? (
           <div
             style={{
               position: "relative",
               paddingBottom: "56.25%",
               height: 0,
               overflow: "hidden",
-              borderRadius: "10px",
-              background: "#09090b",
-              border: "1px solid rgba(255,255,255,0.1)",
+              borderRadius: "8px",
+              background: "#000000",
             }}
           >
-            {embedUrl ? (
-              <iframe
-                src={embedUrl}
-                title={activeVideo?.title || lesson?.title || "Lecture Video"}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: "100%",
-                  height: "100%",
-                  border: 0,
-                }}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            ) : (
-              <div
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  color: "#a1a1aa",
-                  padding: "20px",
-                  textAlign: "center",
-                }}
-              >
-                No YouTube link configured for this module yet.
-              </div>
-            )}
+            <iframe
+              src={embedUrl}
+              title={moduleData.title}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                height: "100%",
+                border: 0,
+              }}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+            />
+          </div>
+        ) : (
+          <p style={{ color: "#a1a1aa" }}>No lecture video attached to this module.</p>
+        )}
+
+        {/* Mark as Viewed + Quiz Action Bar */}
+        <div
+          style={{
+            marginTop: "16px",
+            paddingTop: "14px",
+            borderTop: "1px solid rgba(255,255,255,0.08)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={isViewed ? "btn btn-secondary" : "btn"}
+              onClick={handleMarkAsViewed}
+              disabled={isViewed || markingViewed}
+              style={
+                isViewed
+                  ? {
+                      borderColor: "rgba(34, 197, 94, 0.5)",
+                      color: "#4ade80",
+                      cursor: "default",
+                    }
+                  : undefined
+              }
+            >
+              {isViewed
+                ? "✓ Viewed"
+                : markingViewed
+                ? "Marking..."
+                : "Mark as Viewed"}
+            </button>
+
+            <span style={{ fontSize: "13px", color: "#a1a1aa" }}>
+              {isCompleted
+                ? "Lecture viewed and quiz passed — module completed!"
+                : isViewed
+                ? "Lecture marked as viewed. Pass the module quiz (80%+) to complete this module."
+                : "Click 'Mark as Viewed' after watching the lecture, then take the quiz."}
+            </span>
           </div>
 
-          {activeVideo && (
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginTop: "16px",
-                paddingBottom: "20px",
-                borderBottom: "1px solid rgba(255,255,255,0.1)",
-                flexWrap: "wrap",
-                gap: "12px",
-              }}
-            >
-              <div>
-                <h3 style={{ margin: "0 0 4px 0", color: "#ffffff" }}>
-                  {activeVideo.title}
-                </h3>
-                <span style={{ fontSize: "13px", color: "#a1a1aa" }}>
-                  {activeVideo.completed
-                    ? "Lecture marked as completed ✓"
-                    : "Watch this lecture and mark complete to unlock the quiz"}
-                </span>
-              </div>
-
-              {activeVideo.completed ? (
-                <span className="badge badge-green">Completed ✓</span>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  disabled={marking}
-                  onClick={() => handleMarkComplete(activeVideo.id)}
-                >
-                  {marking ? "Saving..." : "Mark Video Completed ✓"}
-                </button>
-              )}
-            </div>
-          )}
-
-          <div style={{ marginTop: "22px" }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: "12px",
-                flexWrap: "wrap",
-                gap: "10px",
-              }}
-            >
-              <div>
-                <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308", letterSpacing: "0.8px" }}>
-                  LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
-                </span>
-                <h3 style={{ margin: "4px 0 0 0", color: "#ffffff", fontSize: "18px" }}>
-                  {activeNote?.title || `Unit ${unitNum || ""} Reference Notes (PDF)`}
-                </h3>
-              </div>
-
-              {rawPdfUrl && (
-                <a
-                  href={rawPdfUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-success"
-                  style={{ fontSize: "12px", padding: "6px 12px" }}
-                >
-                  Open PDF Fullscreen ↗
-                </a>
-              )}
-            </div>
-
-            {notes.length > 1 && (
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "12px" }}>
-                {notes.map((n, idx) => (
-                  <button
-                    key={n.id || idx}
-                    type="button"
-                    className={`method-pill ${idx === selectedPdfIdx ? "active" : ""}`}
-                    style={{ flex: "none" }}
-                    onClick={() => setSelectedPdfIdx(idx)}
-                  >
-                    {n.title || `PDF ${idx + 1}`}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {rawPdfUrl ? (
-              <div
-                style={{
-                  borderRadius: "10px",
-                  overflow: "hidden",
-                  border: "1px solid rgba(234, 179, 8, 0.3)",
-                  background: "#09090b",
-                  height: "680px",
-                }}
-              >
-                <iframe
-                  src={rawPdfUrl}
-                  title={activeNote?.title || "Unit Reference Notes"}
-                  style={{ width: "100%", height: "100%", border: 0 }}
-                />
-              </div>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            {isViewed ? (
+              <Link to={`/modules/${moduleId}/quiz`} className="btn">
+                {isQuizPassed ? "Retake Module Quiz" : "Take Module Quiz →"}
+              </Link>
             ) : (
-              <div
-                style={{
-                  padding: "16px",
-                  borderRadius: "8px",
-                  background: "#09090b",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                  color: "#a1a1aa",
-                  fontSize: "14px",
-                }}
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled
+                title="Mark lecture as viewed first"
+                style={{ opacity: 0.55, cursor: "not-allowed" }}
               >
-                No PDF notes configured for this module yet.
-              </div>
+                Take Module Quiz (Mark Viewed First)
+              </button>
             )}
           </div>
         </div>
-
-        {videos.length > 1 && (
-          <div className="card" style={{ marginBottom: 0 }}>
-            <h4 style={{ marginTop: 0, marginBottom: "14px", color: "#eab308" }}>
-              Module Lectures ({videos.length})
-            </h4>
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {videos.map((v, idx) => {
-                const isSelected = idx === selectedIdx;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setSelectedIdx(idx)}
-                    style={{
-                      textAlign: "left",
-                      padding: "12px 14px",
-                      borderRadius: "8px",
-                      border: isSelected
-                        ? "1px solid #eab308"
-                        : "1px solid rgba(255,255,255,0.1)",
-                      background: isSelected ? "rgba(234, 179, 8, 0.12)" : "#09090b",
-                      color: "#f4f4f5",
-                      cursor: "pointer",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "8px",
-                    }}
-                  >
-                    <span style={{ fontSize: "14px", fontWeight: 600 }}>
-                      {idx + 1}. {v.title}
-                    </span>
-                    <span style={{ fontSize: "12px", color: v.completed ? "#86efac" : "#a1a1aa" }}>
-                      {v.completed ? "✓" : "Play"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </div>
+
+      {/* Reference Notes PDF Card */}
+      {pdfUrl && (
+        <div className="card">
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: "14px",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div>
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  color: "#eab308",
+                  letterSpacing: "0.7px",
+                }}
+              >
+                LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
+              </span>
+              <h3 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
+                Unit {moduleData.unit_number || moduleData.order_index || moduleId} Reference Notes (PDF)
+              </h3>
+            </div>
+            <a
+              href={pdfUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="btn"
+            >
+              Open PDF Fullscreen ↗
+            </a>
+          </div>
+
+          <iframe
+            src={pdfUrl}
+            title="Lecture Reference Notes"
+            style={{
+              width: "100%",
+              height: "540px",
+              border: "1px solid rgba(255,255,255,0.1)",
+              borderRadius: "8px",
+              background: "#18181b",
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }
