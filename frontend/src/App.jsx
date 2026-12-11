@@ -11,14 +11,6 @@ import Quiz from "./pages/Quiz";
 import HelpDesk from "./pages/HelpDesk";
 import HodDashboard from "./pages/HodDashboard";
 import Certificate from "./pages/Certificate";
-import ModuleDetail from "./pages/ModuleDetail";
-
-// Inside <Routes>:
-
-<Route path="/modules" element={<Modules />} />
-<Route path="/modules/:id" element={<ModuleDetail />} />
-<Route path="/certificate" element={<Certificate />} />
-
 
 function AppNavbar({ profile, onLogout }) {
   const location = useLocation();
@@ -134,7 +126,16 @@ export default function App() {
 
   if (loading) {
     return (
-      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", height: "100vh", background: "#121212", color: "#eab308" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "center",
+          alignItems: "center",
+          height: "100vh",
+          background: "#121212",
+          color: "#eab308",
+        }}
+      >
         Loading Quantum Silicon...
       </div>
     );
@@ -143,15 +144,12 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/certificate" element={<Certificate />} />
         <Route path="/" element={<Home profile={profile} />} />
         <Route path="/learn" element={<LearnPage profile={profile} />} />
         <Route path="/community" element={<CommunityPage profile={profile} />} />
         <Route path="/institutions" element={<InstitutionsPage profile={profile} />} />
         <Route path="/about" element={<AboutPage profile={profile} />} />
-<Route path="/modules" element={<Modules />} />
-<Route path="/modules/:id" element={<ModuleDetail />} />
-<Route path="/certificate" element={<Certificate />} />
+
         <Route
           path="/login"
           element={
@@ -192,7 +190,7 @@ export default function App() {
             profile ? (
               <>
                 <AppNavbar profile={profile} onLogout={handleLogout} />
-                <Lesson />
+                <Lesson profile={profile} />
               </>
             ) : (
               <Navigate to="/login" replace />
@@ -206,6 +204,19 @@ export default function App() {
               <>
                 <AppNavbar profile={profile} onLogout={handleLogout} />
                 <Quiz profile={profile} />
+              </>
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
+        />
+        <Route
+          path="/certificate"
+          element={
+            profile ? (
+              <>
+                <AppNavbar profile={profile} onLogout={handleLogout} />
+                <Certificate profile={profile} />
               </>
             ) : (
               <Navigate to="/login" replace />
@@ -240,7 +251,6 @@ export default function App() {
         />
 
         <Route path="*" element={<Navigate to="/" replace />} />
-
       </Routes>
     </BrowserRouter>
   );
