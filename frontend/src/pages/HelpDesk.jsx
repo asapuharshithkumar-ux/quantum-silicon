@@ -2,6 +2,17 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
+async function requestWithFallback(primaryPath, fallbackPath, options) {
+  try {
+    return await apiRequest(primaryPath, options);
+  } catch (err) {
+    if (String(err?.message || "").toLowerCase().includes("not found")) {
+      return await apiRequest(fallbackPath, options);
+    }
+    throw err;
+  }
+}
+
 export default function HelpDesk() {
   const [modules, setModules] = useState([]);
   const [selectedModuleId, setSelectedModuleId] = useState("");
@@ -26,7 +37,7 @@ export default function HelpDesk() {
   }, []);
 
   function loadDoubts() {
-    apiRequest("/help-desk/my")
+    requestWithFallback("/help-desk/my", "/doubts/my")
       .then((data) => {
         if (Array.isArray(data)) setDoubts(data);
       })
@@ -42,17 +53,18 @@ export default function HelpDesk() {
     setStatusMsg("");
 
     const chosenMod = modules.find((m) => String(m.id) === String(selectedModuleId));
+    const reqOptions = {
+      method: "POST",
+      body: JSON.stringify({
+        module_id: selectedModuleId || null,
+        module_title: chosenMod?.title || "Quantum Technologies",
+        question: question.trim(),
+        is_escalated: escalateDirectly,
+      }),
+    };
 
     try {
-      const res = await apiRequest("/help-desk/ask", {
-        method: "POST",
-        body: JSON.stringify({
-          module_id: selectedModuleId || null,
-          module_title: chosenMod?.title || "Quantum Technologies",
-          question: question.trim(),
-          is_escalated: escalateDirectly,
-        }),
-      });
+      const res = await requestWithFallback("/help-desk/ask", "/doubts/ask", reqOptions);
 
       setLatestResponse(res);
       setQuestion("");
@@ -78,9 +90,11 @@ export default function HelpDesk() {
     setStatusMsg("");
 
     try {
-      const res = await apiRequest(`/help-desk/${doubtId}/escalate`, {
-        method: "POST",
-      });
+      const res = await requestWithFallback(
+        `/help-desk/${doubtId}/escalate`,
+        `/doubts/${doubtId}/escalate`,
+        { method: "POST" }
+      );
       setStatusMsg(
         res.email_sent
           ? "Doubt escalated and email alert sent to HOD ✓"
@@ -194,7 +208,7 @@ export default function HelpDesk() {
             rows={4}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="e.g., Explain the Bloch sphere representation of a qubit or why Josephson junctions are needed in superconducting qubits..."
+            placeholder="Type 'hi' or ask any doubt from Unit 1, 2, or 3 (e.g., Explain quantum superposition and qubits)..."
             style={{
               width: "100%",
               padding: "12px",

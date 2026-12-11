@@ -1,7 +1,6 @@
-import importlib
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import auth, modules, quiz, hod
+from app.routers import auth, modules, quiz, hod, doubts
 from app.auth import get_current_user
 from app.db import supabase
 
@@ -32,12 +31,12 @@ def get_me_root(current_user: dict = Depends(get_current_user)):
     except Exception:
         pass
     return {
+        **current_user,
         "id": uid,
         "email": email,
         "full_name": current_user.get("full_name") or email.split("@")[0],
         "roll_number": current_user.get("roll_number") or "",
         "role": current_user.get("role") or "student",
-        **current_user,
     }
 
 
@@ -46,13 +45,5 @@ app.include_router(auth.router, tags=["AuthRoot"])
 app.include_router(modules.router, prefix="/modules", tags=["Modules"])
 app.include_router(quiz.router, prefix="/modules", tags=["Quiz"])
 app.include_router(hod.router, prefix="/hod", tags=["HOD"])
-
-for _doubt_path in ("app.routers.doubts", "app.routers.help_desk"):
-    try:
-        _doubt_mod = importlib.import_module(_doubt_path)
-        if hasattr(_doubt_mod, "router"):
-            _prefix = "" if getattr(_doubt_mod.router, "prefix", "") else "/doubts"
-            app.include_router(_doubt_mod.router, prefix=_prefix, tags=["Doubts"])
-            break
-    except ModuleNotFoundError:
-        continue
+app.include_router(doubts.router, prefix="/doubts", tags=["Doubts"])
+app.include_router(doubts.router, prefix="/help-desk", tags=["HelpDesk"])
