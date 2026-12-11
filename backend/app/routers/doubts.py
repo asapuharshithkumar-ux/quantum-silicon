@@ -125,10 +125,10 @@ def _send_hod_notification(
 
 
 def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]:
-    gemini_key = str(os.getenv("GEMINI_API_KEY") or "").strip()
+    gemini_key = str(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if not gemini_key:
         return (
-            "GEMINI_API_KEY is not configured on the backend yet. Add GEMINI_API_KEY in Render Environment Variables or escalate your question to the HOD below.",
+            "GEMINI_API_KEY is not configured on Render yet. Add GEMINI_API_KEY in Render Environment Variables, or click 'Escalate to HOD' below.",
             "unconfigured",
         )
 
@@ -137,17 +137,27 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
         f"Narayana Engineering College, Nellore (JNTUA Syllabus).\n\n"
         f"Syllabus Reference:\n{SYLLABUS_CONTEXT}\n\n"
         f"Selected Module: {module_title}\n"
-        f"Student Question: {question}\n\n"
+        f"Student Message: {question}\n\n"
         f"Instructions:\n"
-        f"- Give a clear, accurate, step-by-step engineering explanation aligned with the JNTUA syllabus.\n"
-        f"- Include relevant equations or hardware comparisons where helpful.\n"
-        f"- Keep the explanation concise (150–250 words) so it is easy to read in the Help Desk card."
+        f"- If the student says 'hi', 'hello', or sends a greeting, reply warmly and briefly introduce yourself as the Quantum Silicon AI Assistant ready to help with Unit I, Unit II, and Unit III doubts.\n"
+        f"- Otherwise, give a clear, accurate, step-by-step engineering explanation aligned with the JNTUA syllabus, including equations or hardware comparisons where helpful (150–250 words)."
     )
 
+    client = genai.Client(api_key=gemini_key)
+    candidate_models = [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3-flash",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash",
+    ]
+
     last_err = ""
-    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+    tried = set()
+
+    for model_name in candidate_models:
+        tried.add(model_name)
         try:
-            client = genai.Client(api_key=gemini_key)
             response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
@@ -158,9 +168,35 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
             last_err = str(exc)
             continue
 
+    try:
+        discovered = []
+        for m in client.models.list():
+            m_name = str(getattr(m, "name", "") or "").replace("models/", "")
+            if not m_name or m_name in tried or "gemini" not in m_name.lower():
+                continue
+            if any(skip in m_name.lower() for skip in ("embedding", "imagen", "veo", "aqa", "tts", "audio", "robotics")):
+                continue
+            discovered.append(m_name)
+
+        discovered.sort(key=lambda n: ("flash" not in n.lower(), n))
+        for model_name in discovered[:4]:
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                if response and response.text:
+                    return response.text.strip(), model_name
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+    except Exception as list_exc:
+        if not last_err:
+            last_err = str(list_exc)
+
     return (
         f"Gemini AI could not generate a response right now ({last_err or 'API error'}). "
-        f"You can click 'Escalate to HOD' below so Dr. Kante Murali can review your doubt.",
+        f"Click 'Escalate to HOD' below so Dr. Kante Murali can review your question.",
         "error",
     )
 
