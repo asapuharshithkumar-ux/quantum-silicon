@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Body
+from fastapi import APIRouter, Depends, Body, HTTPException
 from app.db import supabase
 from app.auth import get_current_user
 
@@ -6,198 +6,316 @@ router = APIRouter()
 
 LETTERS = ("A", "B", "C", "D")
 
-ANSWER_KEYS = (
-    "correct_option_index",
-    "correct_option",
-    "correct_answer",
-    "answer",
-    "correct",
-    "correct_choice",
-    "answer_key",
-)
+UNIT2_SEED_QUESTIONS = [
+    {
+        "question_text": "What distinguishes a quantum bit (qubit) from a classical bit in Quantum Information Systems?",
+        "options": [
+            "A qubit can exist in a superposition of |0> and |1> with complex probability amplitudes",
+            "A qubit only takes discrete 0V and 5V voltage levels",
+            "A qubit allows arbitrary exact copying of unknown states",
+            "A qubit has no probabilistic behavior upon measurement",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "For a qubit state |psi> = alpha|0> + beta|1> with |alpha|^2 = 0.25 and |beta|^2 = 0.75, what is the probability of measuring |1>?",
+        "options": [
+            "0.25",
+            "0.75",
+            "0.50",
+            "1.00",
+        ],
+        "correct_option_index": 1,
+    },
+    {
+        "question_text": "Which theorem prevents making an exact copy of an arbitrary unknown quantum state?",
+        "options": [
+            "No-Cloning Theorem",
+            "Bloch Theorem",
+            "Superdense Coding Theorem",
+            "Landauer Principle",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "In the Bloch sphere representation |psi> = cos(theta/2)|0> + exp(i*phi)*sin(theta/2)|1>, what does phi represent?",
+        "options": [
+            "Relative phase angle between basis states",
+            "Total number of physical qubits",
+            "Cryogenic operating temperature",
+            "Classical clock frequency",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "Which physical systems are highlighted in Unit II for realizing qubits?",
+        "options": [
+            "Electron spin (spin-1/2) and photon polarization",
+            "Vacuum tubes and relay switches",
+            "Magnetic tape and optical discs",
+            "CMOS logic inverters only",
+        ],
+        "correct_option_index": 0,
+    },
+]
+
+UNIT3_SEED_QUESTIONS = [
+    {
+        "question_text": "Why does adding a Josephson junction to a superconducting circuit make it suitable as a qubit?",
+        "options": [
+            "It provides nonlinearity so discrete energy levels are unequally spaced",
+            "It eliminates the need for low-temperature cooling",
+            "It converts analog signals into classical ASCII text",
+            "It prevents all photon interactions permanently",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "Which four conditions are listed in Unit III for a functional quantum system?",
+        "options": [
+            "Isolation, Error Management, Scalability, and Stability",
+            "Overclocking, Caching, Threading, and Paging",
+            "Compression, Routing, Encryption, and DNS",
+            "Rectification, Amplification, Filtering, and Modulation",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "What happens when a qubit interacts with its environment and loses phase coherence?",
+        "options": [
+            "Decoherence causes quantum superposition/entanglement to decay",
+            "The qubit automatically clones itself into ten copies",
+            "Gate error rate drops to zero permanently",
+            "Room-temperature operation becomes guaranteed",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "How do trapped-ion quantum systems typically compare with superconducting circuits?",
+        "options": [
+            "Longer coherence times and high fidelity, but slower gate speeds",
+            "Faster gate speeds and zero laser or vacuum control needed",
+            "Identical coherence time and identical gate speed",
+            "No sensitivity to external fields or noise",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "What is a key practical challenge for photonic quantum computing platforms?",
+        "options": [
+            "Photon loss, detection inefficiency, and probabilistic gate operations",
+            "Requirement of 0.001 Kelvin liquid helium baths for every photon",
+            "Inability to transmit light over optical channels",
+            "Lack of polarization or path degrees of freedom",
+        ],
+        "correct_option_index": 0,
+    },
+]
 
 
-def _fetch_quiz_rows(module_id: str) -> list[dict]:
-    for table_name in ("questions", "quiz_questions", "module_questions", "quizzes"):
-        try:
-            res = supabase.table(table_name).select("*").eq("module_id", str(module_id)).execute()
-            rows = res.data or []
-            if rows:
-                approved = [
-                    r
-                    for r in rows
-                    if r.get("is_approved", True) is not False
-                    and r.get("approved", True) is not False
-                ]
-                return sorted(approved if approved else rows, key=lambda x: x.get("order_index") or 0)
-        except Exception:
-            continue
-    return []
+def _to_int(val):
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
 
 
-def _fetch_attempts(user_id: str, module_id: str) -> list[dict]:
-    for table_name in ("quiz_attempts", "attempts", "user_quiz_attempts"):
-        for user_col in ("user_id", "student_id"):
+def _detect_unit(mod: dict) -> int | None:
+    order_idx = _to_int(mod.get("order_index"))
+    if order_idx in (1, 2, 3):
+        return order_idx
+    title = str(mod.get("title") or "").lower()
+    if "unit iii" in title or "unit 3" in title or "module 3" in title or "building a quantum computer" in title:
+        return 3
+    if "unit ii" in title or "unit 2" in title or "module 2" in title or "theoretical structure of quantum" in title:
+        return 2
+    if "introduction to quantum" in title or "unit i" in title or "unit 1" in title or "module 1" in title:
+        return 1
+    return None
+
+
+def _format_question(row: dict, idx: int) -> dict:
+    raw_opts = row.get("options")
+    if isinstance(raw_opts, list) and raw_opts:
+        opts = [str(x) for x in raw_opts]
+    else:
+        opts = [
+            str(row[k])
+            for k in ("option_a", "option_b", "option_c", "option_d")
+            if row.get(k) is not None and str(row[k]).strip() != ""
+        ]
+
+    correct_idx = _to_int(row.get("correct_option_index"))
+    if correct_idx is None:
+        raw_ans = row.get("correct_option") or row.get("correct_answer") or row.get("answer")
+        if raw_ans is not None:
+            letter = str(raw_ans).strip().upper()
+            if letter in LETTERS:
+                correct_idx = LETTERS.index(letter)
+            else:
+                correct_idx = _to_int(raw_ans)
+
+    if correct_idx is None:
+        correct_idx = 0
+
+    q_text = str(row.get("question_text") or row.get("question") or "")
+    return {
+        "id": row.get("id") or f"q-{idx}",
+        "module_id": row.get("module_id"),
+        "question": q_text,
+        "question_text": q_text,
+        "options": opts,
+        "option_a": opts[0] if len(opts) > 0 else "",
+        "option_b": opts[1] if len(opts) > 1 else "",
+        "option_c": opts[2] if len(opts) > 2 else "",
+        "option_d": opts[3] if len(opts) > 3 else "",
+        "correct_option_index": correct_idx,
+        "correct_option": LETTERS[correct_idx] if 0 <= correct_idx < 4 else "A",
+    }
+
+
+def _seed_if_empty(module_id: str, unit_num: int | None) -> list[dict]:
+    seeds = UNIT2_SEED_QUESTIONS if unit_num == 2 else UNIT3_SEED_QUESTIONS if unit_num == 3 else []
+    if not seeds:
+        return []
+
+    sample_cols: set[str] = set()
+    try:
+        sample = supabase.table("questions").select("*").limit(1).execute()
+        if sample.data:
+            sample_cols = set(sample.data[0].keys())
+    except Exception:
+        pass
+
+    inserted: list[dict] = []
+    for i, item in enumerate(seeds):
+        opts = item["options"]
+        c_idx = item["correct_option_index"]
+        c_letter = LETTERS[c_idx]
+
+        candidates = [
+            {
+                "module_id": module_id,
+                "question_text": item["question_text"],
+                "options": opts,
+                "correct_option_index": c_idx,
+                "is_approved": True,
+            },
+            {
+                "module_id": module_id,
+                "question": item["question_text"],
+                "option_a": opts[0],
+                "option_b": opts[1],
+                "option_c": opts[2],
+                "option_d": opts[3],
+                "correct_option": c_letter,
+                "is_approved": True,
+            },
+            {
+                "module_id": module_id,
+                "question": item["question_text"],
+                "option_a": opts[0],
+                "option_b": opts[1],
+                "option_c": opts[2],
+                "option_d": opts[3],
+                "correct_option": c_letter,
+            },
+        ]
+
+        if "option_a" in sample_cols:
+            candidates = [candidates[1], candidates[2], candidates[0]]
+
+        saved_row = None
+        for payload in candidates:
             try:
-                res = (
-                    supabase.table(table_name)
-                    .select("*")
-                    .eq(user_col, str(user_id))
-                    .eq("module_id", str(module_id))
-                    .execute()
-                )
+                res = supabase.table("questions").insert(payload).execute()
                 if res.data:
-                    return sorted(res.data, key=lambda x: x.get("score", 0), reverse=True)
+                    saved_row = res.data[0]
+                    break
             except Exception:
                 continue
-    return []
 
+        if saved_row:
+            inserted.append(_format_question(saved_row, i))
+        else:
+            inserted.append(_format_question({**candidates[0], "id": f"seed-u{unit_num}-{i}"}, i))
 
-def _normalize_option_letter(val, question: dict) -> str:
-    if val is None:
-        return ""
-
-    # 0-indexed integer from correct_option_index (0 -> A, 1 -> B, 2 -> C, 3 -> D)
-    if isinstance(val, int):
-        return LETTERS[val] if 0 <= val < len(LETTERS) else ""
-
-    raw = str(val).strip()
-    if not raw:
-        return ""
-
-    upper = raw.upper()
-    if upper in LETTERS:
-        return upper
-
-    if raw.isdigit():
-        idx = int(raw)
-        if 0 <= idx < len(LETTERS):
-            return LETTERS[idx]
-
-    for letter in LETTERS:
-        if upper in (f"OPTION {letter}", f"OPTION_{letter}", f"OPT {letter}", f"{letter})", f"{letter}."):
-            return letter
-
-    # Match option text if stored as text
-    opts = question.get("options")
-    if isinstance(opts, list):
-        for idx, opt_val in enumerate(opts):
-            if idx < len(LETTERS) and str(opt_val).strip().lower() == raw.lower():
-                return LETTERS[idx]
-
-    for letter in LETTERS:
-        opt_text = str(
-            question.get(f"option_{letter.lower()}")
-            or question.get(f"option{letter}")
-            or ""
-        ).strip()
-        if opt_text and opt_text.lower() == raw.lower():
-            return letter
-
-    return upper
-
-
-def _extract_correct_answer(question: dict) -> str:
-    for key in ANSWER_KEYS:
-        val = question.get(key)
-        if val is not None and str(val).strip() != "":
-            return _normalize_option_letter(val, question)
-    return ""
-
-
-def _extract_submitted_answer(answers_payload, question: dict, idx: int) -> str:
-    qid = str(question.get("id", ""))
-    raw_choice = ""
-
-    if isinstance(answers_payload, dict):
-        raw_choice = (
-            answers_payload.get(qid)
-            or answers_payload.get(str(idx))
-            or answers_payload.get(f"q_{qid}")
-            or ""
-        )
-    elif isinstance(answers_payload, list):
-        for item in answers_payload:
-            if isinstance(item, dict) and str(item.get("question_id") or item.get("id")) == qid:
-                raw_choice = item.get("selected") or item.get("answer") or item.get("option") or ""
-                break
-        if not raw_choice and idx < len(answers_payload):
-            entry = answers_payload[idx]
-            raw_choice = entry.get("selected") or entry.get("answer") if isinstance(entry, dict) else entry
-
-    return _normalize_option_letter(raw_choice, question)
+    return inserted
 
 
 @router.get("/{module_id}/quiz")
-@router.get("/quiz/{module_id}")
 def get_module_quiz(module_id: str, current_user: dict = Depends(get_current_user)):
-    questions = _fetch_quiz_rows(module_id)
-    attempts = _fetch_attempts(str(current_user["id"]), module_id)
+    mod_res = supabase.table("modules").select("*").eq("id", module_id).execute()
+    if not mod_res.data:
+        raise HTTPException(status_code=404, detail="Module not found")
+    mod = mod_res.data[0]
+    unit_num = _detect_unit(mod)
 
-    sanitized = []
-    for q in questions:
-        q_copy = dict(q)
-        for k in ANSWER_KEYS:
-            q_copy.pop(k, None)
-        sanitized.append(q_copy)
+    q_res = supabase.table("questions").select("*").eq("module_id", module_id).execute()
+    rows = q_res.data or []
+    approved = [r for r in rows if r.get("is_approved", True) is not False]
+
+    if not approved and unit_num in (2, 3):
+        questions = _seed_if_empty(module_id, unit_num)
+    else:
+        questions = [_format_question(r, i) for i, r in enumerate(approved)]
 
     return {
         "module_id": module_id,
-        "questions": sanitized,
-        "attempts": attempts,
+        "module_title": mod.get("title") or f"Module {unit_num or ''}",
+        "title": mod.get("title") or f"Module {unit_num or ''}",
+        "questions": questions,
     }
 
 
 @router.post("/{module_id}/quiz/submit")
-@router.post("/quiz/{module_id}/submit")
+@router.post("/{module_id}/quiz")
 def submit_module_quiz(
     module_id: str,
     payload: dict = Body(...),
     current_user: dict = Depends(get_current_user),
 ):
-    user_id = str(current_user["id"])
-    answers = payload.get("answers") if isinstance(payload, dict) else {}
-    questions = _fetch_quiz_rows(module_id)
-
-    score = 0
+    answers = payload.get("answers") or {}
+    quiz_data = get_module_quiz(module_id, current_user)
+    questions = quiz_data["questions"]
     total = len(questions)
 
-    for idx, q in enumerate(questions):
-        submitted = _extract_submitted_answer(answers, q, idx)
-        correct = _extract_correct_answer(q)
-        if submitted and correct and submitted == correct:
-            score += 1
+    correct_count = 0
+    for q in questions:
+        qid = str(q["id"])
+        chosen = answers.get(qid) if isinstance(answers, dict) else None
+        if chosen is None and isinstance(answers, list):
+            idx_pos = questions.index(q)
+            chosen = answers[idx_pos] if idx_pos < len(answers) else None
 
-    for table_name in ("quiz_attempts", "attempts"):
-        try:
-            supabase.table(table_name).insert(
-                {
-                    "user_id": user_id,
-                    "module_id": module_id,
-                    "score": score,
-                    "total_questions": total,
-                }
-            ).execute()
-            break
-        except Exception:
-            try:
-                supabase.table(table_name).insert(
-                    {
-                        "student_id": user_id,
-                        "module_id": module_id,
-                        "score": score,
-                        "total_questions": total,
-                    }
-                ).execute()
-                break
-            except Exception:
-                continue
+        chosen_idx = _to_int(chosen)
+        if chosen_idx is None and isinstance(chosen, str) and chosen.strip().upper() in LETTERS:
+            chosen_idx = LETTERS.index(chosen.strip().upper())
 
-    percentage = round((score / total) * 100) if total > 0 else 0
+        if chosen_idx is not None and chosen_idx == _to_int(q.get("correct_option_index")):
+            correct_count += 1
+
+    pct = round((correct_count / total) * 100) if total > 0 else 0
+    passed = pct >= 80
+
+    attempt_record = {
+        "user_id": str(current_user["id"]),
+        "module_id": module_id,
+        "score": correct_count,
+        "total_questions": total,
+        "percentage": pct,
+        "passed": passed,
+    }
+    try:
+        supabase.table("quiz_attempts").insert(attempt_record).execute()
+    except Exception:
+        pass
+
     return {
         "module_id": module_id,
-        "score": score,
+        "score": correct_count,
         "total_questions": total,
-        "percentage": percentage,
-        "passed": percentage >= 80,
+        "percentage": pct,
+        "passed": passed,
+        "certificate_eligible": passed,
     }
