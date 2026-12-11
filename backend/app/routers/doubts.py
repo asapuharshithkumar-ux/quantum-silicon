@@ -48,32 +48,32 @@ def _send_hod_notification(
 ) -> tuple[bool, str]:
     recipients = _get_hod_emails()
     if not recipients:
-        return False, "No HOD email configured."
+        return False, "No HOD_EMAIL configured in Render environment variables."
 
-    subject = f"[Quantum Silicon] Student Doubt Escalated — {student_name} ({roll_number or 'ECE'})"
+    subject = f"[Quantum Silicon] Student Doubt — {student_name} ({roll_number or 'ECE'})"
     text_body = (
         f"Hello HOD,\n\n"
-        f"A student has escalated a doubt on the Quantum Silicon Academic Portal:\n\n"
+        f"A student has asked a doubt to HOD on the Quantum Silicon Academic Portal:\n\n"
         f"Student Name : {student_name}\n"
         f"Roll Number  : {roll_number or 'N/A'}\n"
         f"Student Email: {student_email or 'N/A'}\n"
-        f"Module       : {module_title or 'General / Unit 1'}\n\n"
+        f"Module       : {module_title or 'Quantum Technologies'}\n\n"
         f"Student Question:\n{question}\n\n"
-        f"Gemini AI Response:\n{ai_answer or 'Escalated directly to HOD'}\n\n"
+        f"Gemini AI Response:\n{ai_answer or 'N/A'}\n\n"
         f"Reply in the HOD Dashboard:\nhttps://quantum-silicon.vercel.app/hod\n"
     )
 
     html_body = f"""
     <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; border: 1px solid #e4e4e7; border-radius: 10px; padding: 20px;">
-      <h2 style="color: #b45309; margin-top: 0;">Quantum Silicon — New Student Doubt</h2>
-      <p>A student has escalated a doubt requiring HOD review:</p>
+      <h2 style="color: #b45309; margin-top: 0;">Quantum Silicon — Student Doubt for HOD</h2>
+      <p>A student has forwarded a doubt after reviewing the Gemini AI answer:</p>
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 16px;">
         <tr><td style="padding: 6px; font-weight: bold;">Student:</td><td style="padding: 6px;">{student_name} ({roll_number or 'ECE'})</td></tr>
         <tr><td style="padding: 6px; font-weight: bold;">Email:</td><td style="padding: 6px;">{student_email or 'N/A'}</td></tr>
-        <tr><td style="padding: 6px; font-weight: bold;">Module:</td><td style="padding: 6px;">{module_title or 'General / Unit 1'}</td></tr>
+        <tr><td style="padding: 6px; font-weight: bold;">Module:</td><td style="padding: 6px;">{module_title or 'Quantum Technologies'}</td></tr>
       </table>
       <div style="background: #fefce8; border-left: 4px solid #eab308; padding: 12px; margin-bottom: 14px;">
-        <strong>Question:</strong><br/>{question}
+        <strong>Student Question:</strong><br/>{question}
       </div>
       {f'<div style="background: #f4f4f5; padding: 12px; border-radius: 6px; margin-bottom: 16px;"><strong>Gemini AI Answer:</strong><br/>{ai_answer}</div>' if ai_answer else ''}
       <a href="https://quantum-silicon.vercel.app/hod" style="display: inline-block; background: #eab308; color: #000; font-weight: bold; padding: 10px 18px; border-radius: 6px; text-decoration: none;">
@@ -99,7 +99,7 @@ def _send_hod_notification(
                 timeout=12.0,
             )
             if 200 <= resp.status_code < 300:
-                return True, f"Sent via Brevo API to {', '.join(recipients)}"
+                return True, f"Mail sent to HOD ({', '.join(recipients)})"
             return False, f"Brevo error {resp.status_code}: {resp.text}"
         except Exception as exc:
             return False, f"Brevo request failed: {exc}"
@@ -117,18 +117,18 @@ def _send_hod_notification(
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10) as server:
                 server.login(smtp_email, smtp_pass)
                 server.sendmail(smtp_email, recipients, msg.as_string())
-            return True, f"Sent via SMTP to {', '.join(recipients)}"
+            return True, f"Mail sent to HOD ({', '.join(recipients)})"
         except Exception as exc:
             return False, f"SMTP failed: {exc}"
 
-    return False, "No email provider configured."
+    return False, "BREVO_API_KEY / SENDER_EMAIL not configured on Render."
 
 
 def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]:
     gemini_key = str(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     if not gemini_key:
         return (
-            "GEMINI_API_KEY is not configured on Render yet. Add GEMINI_API_KEY in Render Environment Variables, or click 'Escalate to HOD' below.",
+            "GEMINI_API_KEY is not configured on Render yet. Click 'Ask to HOD' below to send your doubt directly to Dr. Kante Murali.",
             "unconfigured",
         )
 
@@ -139,7 +139,7 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
         f"Selected Module: {module_title}\n"
         f"Student Message: {question}\n\n"
         f"Instructions:\n"
-        f"- If the student says 'hi', 'hello', or sends a greeting, reply warmly and briefly introduce yourself as the Quantum Silicon AI Assistant ready to help with Unit I, Unit II, and Unit III doubts.\n"
+        f"- If the student sends a greeting ('hi', 'hello'), reply warmly and briefly introduce yourself as the Quantum Silicon AI Assistant ready to help with Unit I, Unit II, and Unit III doubts.\n"
         f"- Otherwise, give a clear, accurate, step-by-step engineering explanation aligned with the JNTUA syllabus, including equations or hardware comparisons where helpful (150–250 words)."
     )
 
@@ -196,9 +196,40 @@ def _generate_gemini_answer(question: str, module_title: str) -> tuple[str, str]
 
     return (
         f"Gemini AI could not generate a response right now ({last_err or 'API error'}). "
-        f"Click 'Escalate to HOD' below so Dr. Kante Murali can review your question.",
+        f"Click 'Ask to HOD' below so Dr. Kante Murali can review your question.",
         "error",
     )
+
+
+def _insert_doubt_row(uid: str, module_id: str | None, question: str, ai_answer: str, is_escalated: bool) -> dict:
+    for row_candidate in (
+        {
+            "user_id": uid,
+            "module_id": module_id,
+            "question": question,
+            "ai_answer": ai_answer,
+            "is_escalated": is_escalated,
+        },
+        {
+            "user_id": uid,
+            "question": question,
+            "ai_answer": ai_answer,
+            "is_escalated": is_escalated,
+        },
+        {
+            "student_id": uid,
+            "question": question,
+            "ai_answer": ai_answer,
+            "is_escalated": is_escalated,
+        },
+    ):
+        try:
+            ins = supabase.table("doubts").insert(row_candidate).execute()
+            if ins.data:
+                return ins.data[0]
+        except Exception:
+            continue
+    return {}
 
 
 @router.get("")
@@ -226,10 +257,10 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
         raise HTTPException(status_code=400, detail="Please enter your question.")
 
     module_id = payload.get("module_id") or None
-    module_title = str(payload.get("module_title") or "General / Quantum Technologies")
+    module_title = str(payload.get("module_title") or "Quantum Technologies")
     escalate_now = bool(payload.get("is_escalated") or payload.get("escalate") or payload.get("ask_hod"))
 
-    if module_id and module_title.startswith("General"):
+    if module_id and module_title == "Quantum Technologies":
         try:
             mres = supabase.table("modules").select("title").eq("id", str(module_id)).execute()
             if mres.data:
@@ -240,47 +271,15 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
     ai_answer, model_used = _generate_gemini_answer(question, module_title)
 
     uid = str(current_user.get("id") or "")
-    student_name = str(current_user.get("full_name") or "Student")
-    roll_number = str(current_user.get("roll_number") or "")
-    student_email = str(current_user.get("email") or "")
-
-    saved = {}
-    for row_candidate in (
-        {
-            "user_id": uid,
-            "module_id": module_id,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": escalate_now,
-        },
-        {
-            "user_id": uid,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": escalate_now,
-        },
-        {
-            "student_id": uid,
-            "question": question,
-            "ai_answer": ai_answer,
-            "is_escalated": escalate_now,
-        },
-    ):
-        try:
-            ins = supabase.table("doubts").insert(row_candidate).execute()
-            if ins.data:
-                saved = ins.data[0]
-                break
-        except Exception:
-            continue
+    saved = _insert_doubt_row(uid, module_id, question, ai_answer, escalate_now)
 
     email_sent = False
     email_info = ""
     if escalate_now:
         email_sent, email_info = _send_hod_notification(
-            student_name=student_name,
-            roll_number=roll_number,
-            student_email=student_email,
+            student_name=str(current_user.get("full_name") or "Student"),
+            roll_number=str(current_user.get("roll_number") or ""),
+            student_email=str(current_user.get("email") or ""),
             module_title=module_title,
             question=question,
             ai_answer=ai_answer,
@@ -289,6 +288,8 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
     return {
         **saved,
         "id": saved.get("id"),
+        "module_id": module_id,
+        "module_title": module_title,
         "question": question,
         "ai_answer": ai_answer,
         "model_used": model_used,
@@ -298,35 +299,46 @@ def ask_doubt(payload: dict = Body(...), current_user: dict = Depends(get_curren
     }
 
 
-@router.post("/{doubt_id}/escalate")
-@router.put("/{doubt_id}/escalate")
-def escalate_doubt(doubt_id: str, current_user: dict = Depends(get_current_user)):
+@router.post("/escalate")
+def escalate_doubt_payload(payload: dict = Body(...), current_user: dict = Depends(get_current_user)):
+    doubt_id = payload.get("doubt_id") or payload.get("id")
+    question = str(payload.get("question") or "").strip()
+    ai_answer = str(payload.get("ai_answer") or "").strip()
+    module_id = payload.get("module_id") or None
+    module_title = str(payload.get("module_title") or "Quantum Technologies")
+
     doubt_row = {}
-    try:
-        res = supabase.table("doubts").select("*").eq("id", str(doubt_id)).execute()
-        if res.data:
-            doubt_row = res.data[0]
-    except Exception:
-        pass
-
-    if not doubt_row:
-        raise HTTPException(status_code=404, detail="Doubt not found.")
-
-    for update_payload in (
-        {"is_escalated": True, "status": "escalated"},
-        {"is_escalated": True},
-    ):
+    if doubt_id:
         try:
-            supabase.table("doubts").update(update_payload).eq("id", str(doubt_id)).execute()
-            break
+            res = supabase.table("doubts").select("*").eq("id", str(doubt_id)).execute()
+            if res.data:
+                doubt_row = res.data[0]
         except Exception:
-            continue
+            pass
 
-    module_title = "Quantum Technologies"
-    mid = doubt_row.get("module_id")
-    if mid:
+    if doubt_row:
+        question = question or str(doubt_row.get("question") or doubt_row.get("doubt_text") or "")
+        ai_answer = ai_answer or str(doubt_row.get("ai_answer") or "")
+        module_id = module_id or doubt_row.get("module_id")
+        for update_payload in (
+            {"is_escalated": True, "status": "escalated"},
+            {"is_escalated": True},
+        ):
+            try:
+                supabase.table("doubts").update(update_payload).eq("id", str(doubt_id)).execute()
+                break
+            except Exception:
+                continue
+    elif question:
+        uid = str(current_user.get("id") or "")
+        saved = _insert_doubt_row(uid, module_id, question, ai_answer, True)
+        doubt_id = saved.get("id")
+    else:
+        raise HTTPException(status_code=400, detail="Doubt details missing.")
+
+    if module_id and module_title == "Quantum Technologies":
         try:
-            mres = supabase.table("modules").select("title").eq("id", str(mid)).execute()
+            mres = supabase.table("modules").select("title").eq("id", str(module_id)).execute()
             if mres.data:
                 module_title = mres.data[0].get("title") or module_title
         except Exception:
@@ -337,8 +349,8 @@ def escalate_doubt(doubt_id: str, current_user: dict = Depends(get_current_user)
         roll_number=str(current_user.get("roll_number") or ""),
         student_email=str(current_user.get("email") or ""),
         module_title=module_title,
-        question=str(doubt_row.get("question") or doubt_row.get("doubt_text") or ""),
-        ai_answer=str(doubt_row.get("ai_answer") or ""),
+        question=question,
+        ai_answer=ai_answer,
     )
 
     return {
@@ -348,3 +360,14 @@ def escalate_doubt(doubt_id: str, current_user: dict = Depends(get_current_user)
         "email_sent": email_sent,
         "email_status": email_info,
     }
+
+
+@router.post("/{doubt_id}/escalate")
+@router.put("/{doubt_id}/escalate")
+def escalate_doubt_by_id(
+    doubt_id: str,
+    payload: dict = Body(default={}),
+    current_user: dict = Depends(get_current_user),
+):
+    merged = {**(payload or {}), "doubt_id": doubt_id}
+    return escalate_doubt_payload(merged, current_user)

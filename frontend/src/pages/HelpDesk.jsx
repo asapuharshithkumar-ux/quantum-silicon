@@ -20,7 +20,7 @@ export default function HelpDesk() {
   const [doubts, setDoubts] = useState([]);
   const [latestResponse, setLatestResponse] = useState(null);
   const [asking, setAsking] = useState(false);
-  const [escalatingId, setEscalatingId] = useState(null);
+  const [escalatingKey, setEscalatingKey] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
 
@@ -71,8 +71,8 @@ export default function HelpDesk() {
       if (escalateDirectly) {
         setStatusMsg(
           res.email_sent
-            ? "Sent to Gemini AI and escalated to HOD via email ✓"
-            : "Escalated to HOD dashboard ✓"
+            ? `Asked to HOD & ${res.email_status || "mail sent to HOD"} ✓`
+            : `Asked to HOD (${res.email_status || "saved to HOD dashboard"})`
         );
       }
       loadDoubts();
@@ -83,31 +83,50 @@ export default function HelpDesk() {
     }
   }
 
-  async function handleEscalateExisting(doubtId) {
-    if (!doubtId) return;
-    setEscalatingId(doubtId);
+  async function handleAskHod(doubtItem, keyPrefix = "latest") {
+    if (!doubtItem) return;
+    const itemKey = `${keyPrefix}-${doubtItem.id || doubtItem.question}`;
+    setEscalatingKey(itemKey);
     setError("");
     setStatusMsg("");
 
+    const reqOptions = {
+      method: "POST",
+      body: JSON.stringify({
+        doubt_id: doubtItem.id || null,
+        question: doubtItem.question || "",
+        ai_answer: doubtItem.ai_answer || "",
+        module_id: doubtItem.module_id || selectedModuleId || null,
+        module_title: doubtItem.module_title || "Quantum Technologies",
+      }),
+    };
+
     try {
-      const res = await requestWithFallback(
-        `/help-desk/${doubtId}/escalate`,
-        `/doubts/${doubtId}/escalate`,
-        { method: "POST" }
-      );
+      const res = await requestWithFallback("/help-desk/escalate", "/doubts/escalate", reqOptions);
       setStatusMsg(
         res.email_sent
-          ? "Doubt escalated and email alert sent to HOD ✓"
-          : "Doubt escalated to HOD dashboard ✓"
+          ? `Sent to HOD & ${res.email_status || "mail delivered"} ✓`
+          : `Sent to HOD dashboard (${res.email_status || "check Render mail env"})`
       );
-      if (latestResponse && String(latestResponse.id) === String(doubtId)) {
-        setLatestResponse((prev) => ({ ...prev, is_escalated: true }));
+
+      if (
+        latestResponse &&
+        ((doubtItem.id && String(latestResponse.id) === String(doubtItem.id)) ||
+          latestResponse.question === doubtItem.question)
+      ) {
+        setLatestResponse((prev) => ({
+          ...prev,
+          id: res.id || prev.id,
+          is_escalated: true,
+          email_sent: res.email_sent,
+          email_status: res.email_status,
+        }));
       }
       loadDoubts();
     } catch (err) {
-      setError(err.message || "Could not escalate doubt.");
+      setError(err.message || "Could not send doubt to HOD.");
     } finally {
-      setEscalatingId(null);
+      setEscalatingKey(null);
     }
   }
 
@@ -208,7 +227,7 @@ export default function HelpDesk() {
             rows={4}
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Type 'hi' or ask any doubt from Unit 1, 2, or 3 (e.g., Explain quantum superposition and qubits)..."
+            placeholder="Type 'hi' or ask any doubt from Unit 1, 2, or 3..."
             style={{
               width: "100%",
               padding: "12px",
@@ -231,7 +250,7 @@ export default function HelpDesk() {
               disabled={asking || !question.trim()}
               onClick={() => handleAskGemini(null, true)}
             >
-              Ask Gemini & Escalate to HOD
+              Ask Gemini & Mail HOD
             </button>
           </div>
         </form>
@@ -245,41 +264,16 @@ export default function HelpDesk() {
             marginBottom: "24px",
           }}
         >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "10px",
-              flexWrap: "wrap",
-              gap: "8px",
-            }}
-          >
+          <div style={{ marginBottom: "10px" }}>
             <span style={{ fontSize: "12px", fontWeight: 700, color: "#eab308" }}>
-              GEMINI AI RESPONSE ({latestResponse.model_used || "gemini-2.5-flash"})
+              GEMINI AI RESPONSE ({latestResponse.model_used || "gemini-3.8-flash"})
             </span>
-            {latestResponse.is_escalated ? (
-              <span className="badge badge-green">Escalated to HOD ✓</span>
-            ) : (
-              latestResponse.id && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ fontSize: "12px", padding: "6px 12px" }}
-                  disabled={escalatingId === latestResponse.id}
-                  onClick={() => handleEscalateExisting(latestResponse.id)}
-                >
-                  {escalatingId === latestResponse.id
-                    ? "Sending to HOD..."
-                    : "Need Faculty Help? Escalate to HOD →"}
-                </button>
-              )
-            )}
           </div>
 
           <p style={{ color: "#a1a1aa", fontSize: "14px", marginBottom: "10px" }}>
             <strong>Q:</strong> {latestResponse.question}
           </p>
+
           <div
             style={{
               whiteSpace: "pre-wrap",
@@ -292,6 +286,43 @@ export default function HelpDesk() {
             }}
           >
             {latestResponse.ai_answer}
+          </div>
+
+          {/* Ask to HOD bar shown at the bottom of every Gemini response */}
+          <div
+            style={{
+              marginTop: "14px",
+              paddingTop: "12px",
+              borderTop: "1px solid rgba(255,255,255,0.1)",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <span style={{ fontSize: "13px", color: "#a1a1aa" }}>
+              {latestResponse.is_escalated
+                ? latestResponse.email_status || "Sent to HOD & mail notification triggered ✓"
+                : "Still have a doubt? Forward this question & AI answer to Dr. Kante Murali:"}
+            </span>
+
+            {latestResponse.is_escalated ? (
+              <span className="badge badge-green">Asked to HOD • Mail Sent ✓</span>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                disabled={
+                  escalatingKey === `latest-${latestResponse.id || latestResponse.question}`
+                }
+                onClick={() => handleAskHod(latestResponse, "latest")}
+              >
+                {escalatingKey === `latest-${latestResponse.id || latestResponse.question}`
+                  ? "Sending Mail to HOD..."
+                  : "Ask to HOD 📩"}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -306,68 +337,75 @@ export default function HelpDesk() {
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
-          {doubts.map((d) => (
-            <div key={d.id} className="card" style={{ marginBottom: 0 }}>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: "8px",
-                  flexWrap: "wrap",
-                  gap: "8px",
-                }}
-              >
-                <strong style={{ color: "#ffffff" }}>{d.question}</strong>
-                {d.hod_reply ? (
-                  <span className="badge badge-green">HOD Replied ✓</span>
-                ) : d.is_escalated ? (
-                  <span className="badge" style={{ background: "rgba(234,179,8,0.18)", color: "#eab308" }}>
-                    Awaiting HOD Reply
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    style={{ fontSize: "12px", padding: "5px 10px" }}
-                    disabled={escalatingId === d.id}
-                    onClick={() => handleEscalateExisting(d.id)}
+          {doubts.map((d) => {
+            const rowKey = `list-${d.id || d.question}`;
+            return (
+              <div key={d.id || d.question} className="card" style={{ marginBottom: 0 }}>
+                <div style={{ marginBottom: "8px" }}>
+                  <strong style={{ color: "#ffffff" }}>{d.question}</strong>
+                </div>
+
+                {d.ai_answer && (
+                  <div
+                    style={{
+                      fontSize: "14px",
+                      color: "#d4d4d8",
+                      whiteSpace: "pre-wrap",
+                      marginBottom: "10px",
+                    }}
                   >
-                    {escalatingId === d.id ? "Escalating..." : "Escalate to HOD"}
-                  </button>
+                    <strong style={{ color: "#eab308" }}>Gemini AI:</strong> {d.ai_answer}
+                  </div>
                 )}
+
+                {d.hod_reply && (
+                  <div
+                    style={{
+                      marginBottom: "10px",
+                      padding: "10px 12px",
+                      borderRadius: "8px",
+                      background: "rgba(34, 197, 94, 0.1)",
+                      border: "1px solid rgba(34, 197, 94, 0.35)",
+                      color: "#86efac",
+                      fontSize: "14px",
+                    }}
+                  >
+                    <strong>HOD Reply (Dr. Kante Murali):</strong> {d.hod_reply}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    paddingTop: "10px",
+                    borderTop: "1px solid rgba(255,255,255,0.08)",
+                    display: "flex",
+                    justifyContent: "flex-end",
+                  }}
+                >
+                  {d.hod_reply ? (
+                    <span className="badge badge-green">HOD Replied ✓</span>
+                  ) : d.is_escalated ? (
+                    <span
+                      className="badge"
+                      style={{ background: "rgba(234,179,8,0.18)", color: "#eab308" }}
+                    >
+                      Asked to HOD • Mail Sent ✓
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ fontSize: "12px", padding: "6px 12px" }}
+                      disabled={escalatingKey === rowKey}
+                      onClick={() => handleAskHod(d, "list")}
+                    >
+                      {escalatingKey === rowKey ? "Mailing HOD..." : "Ask to HOD 📩"}
+                    </button>
+                  )}
+                </div>
               </div>
-
-              {d.ai_answer && (
-                <div
-                  style={{
-                    fontSize: "14px",
-                    color: "#d4d4d8",
-                    whiteSpace: "pre-wrap",
-                    marginBottom: d.hod_reply ? "10px" : 0,
-                  }}
-                >
-                  <strong style={{ color: "#eab308" }}>Gemini AI:</strong> {d.ai_answer}
-                </div>
-              )}
-
-              {d.hod_reply && (
-                <div
-                  style={{
-                    marginTop: "8px",
-                    padding: "10px 12px",
-                    borderRadius: "8px",
-                    background: "rgba(34, 197, 94, 0.1)",
-                    border: "1px solid rgba(34, 197, 94, 0.35)",
-                    color: "#86efac",
-                    fontSize: "14px",
-                  }}
-                >
-                  <strong>HOD Reply (Dr. Kante Murali):</strong> {d.hod_reply}
-                </div>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
