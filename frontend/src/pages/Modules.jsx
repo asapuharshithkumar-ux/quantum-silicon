@@ -2,23 +2,61 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
-function extractPassedModuleIds(attempts) {
-  const passedIds = new Set();
-  if (!Array.isArray(attempts)) return passedIds;
+function normalizeList(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.attempts)) return payload.attempts;
+  if (Array.isArray(payload?.progress)) return payload.progress;
+  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.results)) return payload.results;
+  return [];
+}
 
-  attempts.forEach((a) => {
-    const score = Number(a?.score ?? 0);
-    const total = Number(a?.total_questions ?? 5);
+function extractPassedModuleIds(attemptsPayload, progressPayload) {
+  const passedIds = new Set();
+
+  const records = [
+    ...normalizeList(attemptsPayload),
+    ...normalizeList(progressPayload),
+  ];
+
+  if (Array.isArray(progressPayload?.completed_module_ids)) {
+    progressPayload.completed_module_ids.forEach((id) => {
+      if (id != null) passedIds.add(String(id));
+    });
+  }
+
+  records.forEach((item) => {
+    const score = Number(item?.score ?? 0);
+    const total = Number(item?.total_questions ?? 5);
     const pct =
-      a?.percentage != null
-        ? Number(a.percentage)
+      item?.percentage != null
+        ? Number(item.percentage)
         : total > 0
         ? Math.round((score / total) * 100)
         : 0;
-    if (a?.passed === true || pct >= 80) {
-      if (a?.module_id != null) passedIds.add(String(a.module_id));
+
+    const isPassed =
+      item?.passed === true ||
+      item?.is_completed === true ||
+      item?.completed === true ||
+      String(item?.status || "").toLowerCase() === "completed" ||
+      pct >= 80;
+
+    const mid = item?.module_id ?? item?.id;
+    if (isPassed && mid != null) {
+      passedIds.add(String(mid));
     }
   });
+
+  try {
+    const cached = JSON.parse(localStorage.getItem("passed_modules") || "[]");
+    if (Array.isArray(cached)) {
+      cached.forEach((id) => passedIds.add(String(id)));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
   return passedIds;
 }
 
@@ -31,19 +69,29 @@ export default function Modules() {
   useEffect(() => {
     let active = true;
 
-    async function loadModulesAndProgress() {
+    async function loadCourseData() {
       setLoading(true);
       setError("");
       try {
-        const [modsRes, attemptsRes] = await Promise.all([
-          apiRequest("/modules/"),
-          apiRequest("/quiz/my-attempts").catch(() => []),
-        ]);
+        const [modsRes, attemptsA, attemptsB, progressA, progressB] =
+          await Promise.all([
+            apiRequest("/modules/"),
+            apiRequest("/quiz/my-attempts").catch(() => null),
+            apiRequest("/quiz/attempts").catch(() => null),
+            apiRequest("/modules/progress").catch(() => null),
+            apiRequest("/progress").catch(() => null),
+          ]);
+
         if (!active) return;
 
-        const list = Array.isArray(modsRes) ? modsRes : [];
+        const list = normalizeList(modsRes);
         setModules(list);
-        setPassedIds(extractPassedModuleIds(attemptsRes));
+
+        const mergedPassed = extractPassedModuleIds(
+          [...normalizeList(attemptsA), ...normalizeList(attemptsB)],
+          progressA || progressB
+        );
+        setPassedIds(mergedPassed);
       } catch (err) {
         if (active) setError(err.message || "Failed to load course modules.");
       } finally {
@@ -51,7 +99,7 @@ export default function Modules() {
       }
     }
 
-    loadModulesAndProgress();
+    loadCourseData();
     return () => {
       active = false;
     };
@@ -62,6 +110,7 @@ export default function Modules() {
       mod?.is_completed ||
         mod?.completed ||
         mod?.passed ||
+        String(mod?.status || "").toLowerCase() === "completed" ||
         passedIds.has(String(mod?.id))
     );
 
@@ -70,95 +119,107 @@ export default function Modules() {
 
   return (
     <div className="container">
+      {/* Restored Course Introduction & Syllabus Overview Card */}
       <div
+        className="card"
         style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
           marginBottom: "20px",
-          flexWrap: "wrap",
-          gap: "12px",
+          borderColor: "rgba(234, 179, 8, 0.35)",
+          background:
+            "linear-gradient(135deg, rgba(234, 179, 8, 0.08), rgba(24, 24, 27, 0.96))",
         }}
       >
-        <div>
-          <span
-            style={{
-              fontSize: "12px",
-              fontWeight: 700,
-              color: "#eab308",
-              letterSpacing: "0.8px",
-            }}
-          >
-            JNTUA III B.TECH ECE • QUANTUM TECHNOLOGIES
-          </span>
-          <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>Course Modules</h2>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            flexWrap: "wrap",
+            gap: "12px",
+            marginBottom: "10px",
+          }}
+        >
+          <div>
+            <span
+              style={{
+                fontSize: "12px",
+                fontWeight: 700,
+                color: "#eab308",
+                letterSpacing: "0.8px",
+              }}
+            >
+              JNTUA III B.TECH I SEM • DEPT. OF ECE • NARAYANA ENGINEERING COLLEGE, NELLORE
+            </span>
+            <h2 style={{ margin: "6px 0 6px 0", color: "#ffffff" }}>
+              Introduction to Quantum Technologies and Applications
+            </h2>
+            <p
+              style={{
+                margin: 0,
+                color: "#d4d4d8",
+                fontSize: "14px",
+                lineHeight: 1.6,
+                maxWidth: "820px",
+              }}
+            >
+              A structured undergraduate engineering curriculum covering quantum mechanics foundations,
+              qubits and Bloch sphere state representations, quantum gates, decoherence, error
+              correction, and superconducting, trapped-ion, and photonic quantum hardware platforms.
+            </p>
+          </div>
+
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            <Link to="/help-desk" className="btn btn-secondary">
+              AI Help Desk ✨
+            </Link>
+            {allCompleted && (
+              <Link to="/certificate" className="btn">
+                View Certificate 🎓
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-          <Link to="/help-desk" className="btn btn-secondary">
-            AI Help Desk ✨
-          </Link>
-          {allCompleted && (
-            <Link to="/certificate" className="btn">
-              Download Certificate 🎓
-            </Link>
-          )}
+        <div
+          style={{
+            marginTop: "12px",
+            paddingTop: "12px",
+            borderTop: "1px solid rgba(255,255,255,0.08)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "13px",
+          }}
+        >
+          <span style={{ color: "#a1a1aa" }}>
+            Course Coordinator & HOD: <strong style={{ color: "#ffffff" }}>Dr. Kante Murali</strong>
+          </span>
+
+          <span style={{ color: "#eab308", fontWeight: 700 }}>
+            Progress: {completedCount} / {modules.length || 3} Modules Completed
+          </span>
         </div>
       </div>
 
       {error && <div className="error-text">{error}</div>}
 
-      {/* Course Progress & Certificate Status Card */}
-      {!loading && modules.length > 0 && (
-        <div
-          className="card"
-          style={{
-            borderColor: allCompleted
-              ? "rgba(234, 179, 8, 0.65)"
-              : "rgba(255, 255, 255, 0.12)",
-            background: allCompleted
-              ? "linear-gradient(135deg, rgba(234,179,8,0.14), rgba(24,24,27,0.95))"
-              : undefined,
-            marginBottom: "20px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "14px",
-          }}
-        >
-          <div>
-            <div
-              style={{
-                fontSize: "12px",
-                fontWeight: 700,
-                color: allCompleted ? "#eab308" : "#a1a1aa",
-                letterSpacing: "0.6px",
-                marginBottom: "4px",
-              }}
-            >
-              {allCompleted
-                ? "COURSE COMPLETED • CERTIFICATE UNLOCKED"
-                : `COURSE PROGRESS: ${completedCount} OF ${modules.length} MODULES PASSED`}
-            </div>
-            <div style={{ color: "#ffffff", fontSize: "15px", fontWeight: 600 }}>
-              {allCompleted
-                ? "Congratulations! You have passed all modules and earned your Certificate of Achievement."
-                : "Pass every module quiz (80% or higher) to unlock your official Certificate of Achievement."}
-            </div>
-          </div>
-
-          {allCompleted ? (
-            <Link to="/certificate" className="btn">
-              View & Download Certificate →
-            </Link>
-          ) : (
-            <span className="badge">
-              {completedCount}/{modules.length} Completed
-            </span>
-          )}
-        </div>
-      )}
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "14px",
+          flexWrap: "wrap",
+          gap: "8px",
+        }}
+      >
+        <h3 style={{ margin: 0, color: "#ffffff" }}>Syllabus Modules</h3>
+        <span style={{ fontSize: "13px", color: "#a1a1aa" }}>
+          Score 80% or higher on each module quiz to unlock your Certificate
+        </span>
+      </div>
 
       {loading ? (
         <div className="card" style={{ color: "#a1a1aa" }}>
@@ -168,11 +229,6 @@ export default function Modules() {
         <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           {modules.map((mod, idx) => {
             const completed = isModuleCompleted(mod);
-            const prevCompleted =
-              idx === 0 ? true : isModuleCompleted(modules[idx - 1]);
-            const unlocked = Boolean(
-              mod?.is_unlocked || mod?.unlocked || completed || prevCompleted
-            );
 
             return (
               <div
@@ -180,9 +236,8 @@ export default function Modules() {
                 className="card"
                 style={{
                   marginBottom: 0,
-                  opacity: unlocked ? 1 : 0.65,
                   borderColor: completed
-                    ? "rgba(34, 197, 94, 0.4)"
+                    ? "rgba(34, 197, 94, 0.45)"
                     : "rgba(255, 255, 255, 0.1)",
                 }}
               >
@@ -215,11 +270,9 @@ export default function Modules() {
                         UNIT {idx + 1}
                       </span>
                       {completed ? (
-                        <span className="badge badge-green">Passed ✓</span>
-                      ) : unlocked ? (
-                        <span className="badge">Unlocked</span>
+                        <span className="badge badge-green">Completed ✓</span>
                       ) : (
-                        <span className="badge">Locked 🔒</span>
+                        <span className="badge">Available</span>
                       )}
                     </div>
 
@@ -242,15 +295,9 @@ export default function Modules() {
                   </div>
 
                   <div>
-                    {unlocked ? (
-                      <Link to={`/modules/${mod.id}`} className="btn">
-                        {completed ? "Review Module" : "Start Module →"}
-                      </Link>
-                    ) : (
-                      <button type="button" className="btn btn-secondary" disabled>
-                        Complete Unit {idx} First
-                      </button>
-                    )}
+                    <Link to={`/modules/${mod.id}`} className="btn">
+                      {completed ? "Review Module" : "Open Module →"}
+                    </Link>
                   </div>
                 </div>
               </div>
@@ -259,13 +306,15 @@ export default function Modules() {
         </div>
       )}
 
-      {/* Bottom Certificate Callout After Completing the Last Module */}
+      {/* Certificate Unlock Banner After All Modules */}
       {!loading && allCompleted && (
         <div
           className="card"
           style={{
             marginTop: "22px",
             borderColor: "rgba(234, 179, 8, 0.65)",
+            background:
+              "linear-gradient(135deg, rgba(234,179,8,0.14), rgba(24,24,27,0.95))",
             textAlign: "center",
             padding: "24px",
           }}
@@ -279,7 +328,7 @@ export default function Modules() {
               marginBottom: "6px",
             }}
           >
-            ALL MODULES COMPLETED
+            ALL MODULES COMPLETED • CERTIFICATE UNLOCKED
           </div>
           <h3 style={{ margin: "0 0 8px 0", color: "#ffffff" }}>
             Your Official Certificate of Achievement is Ready
