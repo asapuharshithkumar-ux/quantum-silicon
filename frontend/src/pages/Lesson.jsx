@@ -2,10 +2,52 @@ import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
-const UNIT1_FALLBACK_VIDEO = "https://www.youtube.com/embed/8H5jdkVIpPc";
-const UNIT1_FALLBACK_PDF = "/docs/module1_notes.pdf";
+const UNIT_VIDEO_MAP = {
+  1: "https://www.youtube.com/embed/8H5jdkVIpPc",
+  2: "https://www.youtube.com/embed/ofF2543BOcM",
+  3: "https://www.youtube.com/embed/b52RIdGbXps",
+};
 
-function getEmbedUrl(videoObj, isUnit1) {
+const UNIT_PDF_MAP = {
+  1: "/docs/module1_notes.pdf",
+  2: "/docs/module2_notes.pdf",
+  3: "/docs/module3_notes.pdf",
+};
+
+function detectUnitNumber(lesson, activeVideo) {
+  const orderIdx = Number(lesson?.order_index);
+  if (orderIdx === 1 || orderIdx === 2 || orderIdx === 3) {
+    return orderIdx;
+  }
+  const combined = `${lesson?.title || ""} ${activeVideo?.title || ""}`.toLowerCase();
+  if (
+    combined.includes("unit iii") ||
+    combined.includes("unit 3") ||
+    combined.includes("module 3") ||
+    combined.includes("building a quantum computer")
+  ) {
+    return 3;
+  }
+  if (
+    combined.includes("unit ii") ||
+    combined.includes("unit 2") ||
+    combined.includes("module 2") ||
+    combined.includes("theoretical structure of quantum")
+  ) {
+    return 2;
+  }
+  if (
+    combined.includes("introduction to quantum") ||
+    combined.includes("unit i") ||
+    combined.includes("unit 1") ||
+    combined.includes("module 1")
+  ) {
+    return 1;
+  }
+  return null;
+}
+
+function getEmbedUrl(videoObj, defaultVideoUrl) {
   const raw =
     videoObj?.resolved_video_url ||
     videoObj?.youtube_video_id ||
@@ -21,7 +63,7 @@ function getEmbedUrl(videoObj, isUnit1) {
 
   const trimmed = String(raw).trim();
   if (!trimmed) {
-    return isUnit1 ? UNIT1_FALLBACK_VIDEO : "";
+    return defaultVideoUrl || "";
   }
 
   if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) {
@@ -70,6 +112,7 @@ export default function Lesson() {
       .then((data) => {
         if (!active) return;
         setLesson(data);
+        setSelectedIdx(0);
         setSelectedPdfIdx(0);
       })
       .catch((err) => {
@@ -139,14 +182,10 @@ export default function Lesson() {
   const activeVideo = videos[selectedIdx] || videos[0] || null;
   const activeNote = notes[selectedPdfIdx] || notes[0] || null;
 
-  const isUnit1 =
-    Number(lesson?.order_index) === 1 ||
-    String(lesson?.title || "").toLowerCase().includes("introduction to quantum") ||
-    String(activeVideo?.title || "").toLowerCase().includes("introduction to quantum");
-
+  const unitNum = detectUnitNumber(lesson, activeVideo);
   const completedCount = videos.filter((v) => v.completed).length;
   const allCompleted = videos.length > 0 && completedCount >= videos.length;
-  const embedUrl = getEmbedUrl(activeVideo, isUnit1);
+  const embedUrl = getEmbedUrl(activeVideo, unitNum ? UNIT_VIDEO_MAP[unitNum] : "");
 
   const rawPdfUrl =
     activeNote?.resolved_pdf_url ||
@@ -155,7 +194,7 @@ export default function Lesson() {
     activeNote?.document_url ||
     activeNote?.url ||
     lesson?.pdf_url ||
-    (isUnit1 ? UNIT1_FALLBACK_PDF : "");
+    (unitNum ? UNIT_PDF_MAP[unitNum] : "");
 
   return (
     <div className="container">
@@ -174,7 +213,7 @@ export default function Lesson() {
             MODULE LECTURES • {completedCount} / {videos.length} COMPLETED
           </span>
           <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>
-            {lesson?.title || "Introduction to Quantum Theory and Technologies"}
+            {lesson?.title || "Quantum Technologies Module"}
           </h2>
         </div>
 
@@ -303,7 +342,7 @@ export default function Lesson() {
                   LECTURE PDF NOTES • DR. KANTE MURALI (DEPT. OF ECE, NECN)
                 </span>
                 <h3 style={{ margin: "4px 0 0 0", color: "#ffffff", fontSize: "18px" }}>
-                  {activeNote?.title || "Unit 1 Reference Notes (PDF)"}
+                  {activeNote?.title || `Unit ${unitNum || ""} Reference Notes (PDF)`}
                 </h3>
               </div>
 
@@ -348,7 +387,7 @@ export default function Lesson() {
               >
                 <iframe
                   src={rawPdfUrl}
-                  title={activeNote?.title || "Unit 1 Reference Notes"}
+                  title={activeNote?.title || "Unit Reference Notes"}
                   style={{ width: "100%", height: "100%", border: 0 }}
                 />
               </div>
