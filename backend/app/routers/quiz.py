@@ -6,6 +6,59 @@ router = APIRouter()
 
 LETTERS = ("A", "B", "C", "D")
 
+UNIT1_SEED_QUESTIONS = [
+    {
+        "question_text": "How does quantum mechanics fundamentally differ from classical mechanics in predicting physical measurements?",
+        "options": [
+            "Quantum mechanics predicts probability distributions of outcomes, whereas classical mechanics is deterministic",
+            "Classical mechanics uses Hilbert space wavefunctions, whereas quantum mechanics uses Newton's laws for atoms",
+            "Quantum mechanics allows exact simultaneous measurement of position and momentum with zero uncertainty",
+            "Classical mechanics applies only to photons and electrons inside atomic orbitals",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "According to Heisenberg's Uncertainty Principle, which pair of physical quantities cannot be measured simultaneously with arbitrary precision?",
+        "options": [
+            "Position and momentum (Delta x * Delta p >= h-bar / 2)",
+            "Mass and electric charge",
+            "Temperature and refractive index",
+            "Voltage and resistance in a DC circuit",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "According to Planck's quantum theory, how is energy emitted or absorbed by atomic systems?",
+        "options": [
+            "In discrete packets called quanta with energy E = h * nu",
+            "As a continuous spectrum where electrons can occupy any energy between levels",
+            "Only when Planck's constant h approaches infinity",
+            "Without any photon absorption or emission during state transitions",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "What happens to a quantum system in a superposition of states when a measurement is performed?",
+        "options": [
+            "The wavefunction collapses into a single definite state",
+            "The system splits into two identical cloned wavefunctions",
+            "Interference patterns become stronger upon direct observation",
+            "The particle permanently loses all mass and energy",
+        ],
+        "correct_option_index": 0,
+    },
+    {
+        "question_text": "Which domain of quantum technology uses Quantum Key Distribution (QKD) and the no-cloning theorem to detect eavesdropping?",
+        "options": [
+            "Quantum Communication",
+            "Classical Deterministic Routing",
+            "Analog Amplitude Modulation",
+            "Thermal Cryogenic Cooling",
+        ],
+        "correct_option_index": 0,
+    },
+]
+
 UNIT2_SEED_QUESTIONS = [
     {
         "question_text": "What distinguishes a quantum bit (qubit) from a classical bit in Quantum Information Systems?",
@@ -112,6 +165,12 @@ UNIT3_SEED_QUESTIONS = [
     },
 ]
 
+UNIT_SEEDS_MAP = {
+    1: UNIT1_SEED_QUESTIONS,
+    2: UNIT2_SEED_QUESTIONS,
+    3: UNIT3_SEED_QUESTIONS,
+}
+
 
 def _to_int(val):
     try:
@@ -175,7 +234,7 @@ def _format_question(row: dict, idx: int) -> dict:
 
 
 def _seed_if_empty(module_id: str, unit_num: int | None) -> list[dict]:
-    seeds = UNIT2_SEED_QUESTIONS if unit_num == 2 else UNIT3_SEED_QUESTIONS if unit_num == 3 else []
+    seeds = UNIT_SEEDS_MAP.get(unit_num or 0, [])
     if not seeds:
         return []
 
@@ -255,7 +314,7 @@ def get_module_quiz(module_id: str, current_user: dict = Depends(get_current_use
     rows = q_res.data or []
     approved = [r for r in rows if r.get("is_approved", True) is not False]
 
-    if not approved and unit_num in (2, 3):
+    if not approved and unit_num in (1, 2, 3):
         questions = _seed_if_empty(module_id, unit_num)
     else:
         questions = [_format_question(r, i) for i, r in enumerate(approved)]
