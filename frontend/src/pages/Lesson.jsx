@@ -2,6 +2,12 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
+const DEFAULT_MODULE_VIDEOS = {
+  1: "https://www.youtube.com/embed/8H5jdkVIpPc",
+  2: "https://www.youtube.com/embed/ofF2543BOcM",
+  3: "https://www.youtube.com/embed/b52RIdGbXps",
+};
+
 function getStoredIds(key) {
   try {
     const raw = JSON.parse(localStorage.getItem(key) || "[]");
@@ -34,12 +40,29 @@ function toEmbedUrl(url) {
   return clean;
 }
 
-function extractVideoUrl(mod) {
-  if (!mod) return "";
+function getFallbackVideo(mod, moduleId) {
+  const unitNum = Number(mod?.unit_number || mod?.order_index || moduleId);
+  if (DEFAULT_MODULE_VIDEOS[unitNum]) return DEFAULT_MODULE_VIDEOS[unitNum];
+
+  const title = String(mod?.title || "").toLowerCase();
+  if (title.includes("module 1") || title.includes("unit 1") || title.includes("introduction to quantum")) {
+    return DEFAULT_MODULE_VIDEOS[1];
+  }
+  if (title.includes("module 2") || title.includes("unit 2") || title.includes("theoretical structure")) {
+    return DEFAULT_MODULE_VIDEOS[2];
+  }
+  if (title.includes("module 3") || title.includes("unit 3") || title.includes("building a quantum")) {
+    return DEFAULT_MODULE_VIDEOS[3];
+  }
+  return DEFAULT_MODULE_VIDEOS[1];
+}
+
+function extractVideoUrl(mod, moduleId) {
+  if (!mod) return getFallbackVideo(null, moduleId);
   const firstLecture =
     Array.isArray(mod.lectures) && mod.lectures.length > 0 ? mod.lectures[0] : {};
 
-  return (
+  const dbUrl =
     mod.youtube_url ||
     mod.video_url ||
     mod.youtube_link ||
@@ -51,8 +74,9 @@ function extractVideoUrl(mod) {
     firstLecture.youtube_link ||
     firstLecture.lecture_url ||
     firstLecture.url ||
-    ""
-  );
+    "";
+
+  return dbUrl || getFallbackVideo(mod, moduleId);
 }
 
 export default function Lesson() {
@@ -163,7 +187,7 @@ export default function Lesson() {
     activeLecture.youtube_link ||
     activeLecture.lecture_url ||
     activeLecture.url ||
-    extractVideoUrl(moduleData);
+    extractVideoUrl(moduleData, moduleId);
 
   const embedUrl = toEmbedUrl(rawVideoUrl);
   const unitNum = moduleData.unit_number || moduleData.order_index || moduleId;
@@ -234,38 +258,31 @@ export default function Lesson() {
 
       {/* Video Player Card */}
       <div className="card" style={{ marginBottom: "20px" }}>
-        {embedUrl ? (
-          <div
+        <div
+          style={{
+            position: "relative",
+            paddingBottom: "56.25%",
+            height: 0,
+            overflow: "hidden",
+            borderRadius: "8px",
+            background: "#000000",
+          }}
+        >
+          <iframe
+            src={embedUrl}
+            title={activeLecture.title || moduleData.title}
             style={{
-              position: "relative",
-              paddingBottom: "56.25%",
-              height: 0,
-              overflow: "hidden",
-              borderRadius: "8px",
-              background: "#000000",
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: "100%",
+              border: 0,
             }}
-          >
-            <iframe
-              src={embedUrl}
-              title={activeLecture.title || moduleData.title}
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                height: "100%",
-                border: 0,
-              }}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </div>
-        ) : (
-          <p style={{ color: "#a1a1aa" }}>
-            No YouTube URL found in Supabase for this module. Add the YouTube URL in the{" "}
-            <code>youtube_url</code> column of the <code>modules</code> table.
-          </p>
-        )}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+          />
+        </div>
 
         {/* Mark as Viewed + Quiz Action Bar */}
         <div
