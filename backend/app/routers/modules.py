@@ -1,9 +1,11 @@
 from typing import Optional
-from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.db import supabase
 from app.auth import get_current_user
 
 router = APIRouter()
+optional_bearer = HTTPBearer(auto_error=False)
 
 
 def _to_int(val, default=0):
@@ -13,14 +15,13 @@ def _to_int(val, default=0):
         return default
 
 
-def _optional_user(authorization: Optional[str] = Header(default=None)) -> dict:
-    if not authorization:
+def _optional_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_bearer),
+) -> dict:
+    if not credentials or not credentials.credentials:
         return {}
     try:
-        token = authorization.replace("Bearer ", "").replace("bearer ", "").strip()
-        if not token:
-            return {}
-        return get_current_user(token)
+        return get_current_user(credentials)
     except Exception:
         return {}
 
@@ -47,20 +48,24 @@ def _fetch_module_lectures(mod: dict, module_id: str) -> list[dict]:
         except Exception:
             continue
 
-    video_url = mod.get("youtube_url") or mod.get("video_url") or mod.get("url")
-    if video_url:
-        return [
-            {
-                "id": str(mod.get("id") or module_id),
-                "module_id": str(module_id),
-                "title": mod.get("title") or "Module Lecture",
-                "youtube_url": video_url,
-                "video_url": video_url,
-                "order_index": 1,
-            }
-        ]
-
-    return []
+    video_url = (
+        mod.get("youtube_url")
+        or mod.get("video_url")
+        or mod.get("lecture_url")
+        or mod.get("url")
+        or ""
+    )
+    return [
+        {
+            "id": str(mod.get("id") or module_id),
+            "module_id": str(module_id),
+            "title": mod.get("title") or "Module Lecture",
+            "youtube_url": video_url,
+            "video_url": video_url,
+            "notes": mod.get("notes") or mod.get("content") or mod.get("description") or "",
+            "order_index": 1,
+        }
+    ]
 
 
 def _get_completed_lecture_ids(uid: str, module_id: str) -> set[str]:
@@ -84,7 +89,7 @@ def _get_completed_lecture_ids(uid: str, module_id: str) -> set[str]:
                 if is_done:
                     if r.get("lecture_id") is not None:
                         done.add(str(r["lecture_id"]))
-                    elif r.get("module_id") is not None:
+                    if r.get("module_id") is not None:
                         done.add(str(r["module_id"]))
         except Exception:
             continue
@@ -104,21 +109,14 @@ def _save_lecture_completion(uid: str, module_id: str, lecture_id: str) -> bool:
             {"user_id": uid, "module_id": str(module_id), "is_completed": True},
         ):
             try:
-                existing = (
-                    supabase.table(table_name)
-                    .select("*")
-                    .eq("user_id", uid)
-                    .execute()
-                )
+                existing = supabase.table(table_name).select("*").eq("user_id", uid).execute()
                 already = [
                     r for r in (existing.data or [])
-                    if str(r.get("lecture_id") or r.get("module_id") or "") == str(lecture_id)
+                    if str(r.get("lecture_id") or r.get("module_id") or "") in (str(lecture_id), str(module_id))
                 ]
-                if already:
-                    row_id = already[0].get("id")
-                    if row_id is not None:
-                        supabase.table(table_name).update(payload).eq("id", row_id).execute()
-                        return True
+                if already and already[0].get("id") is not None:
+                    supabase.table(table_name).update(payload).eq("id", already[0]["id"]).execute()
+                    return True
                 supabase.table(table_name).insert(payload).execute()
                 return True
             except Exception:
@@ -212,6 +210,32 @@ def get_my_module_progress(current_user: dict = Depends(get_current_user)):
     }
 
 
+@router.get("/{module_id}/lectures")
+def get_module_lectures_endpoint(module_id: str, current_user: dict = Depends(_optional_user)):
+    try:
+        res = supabase.table("modules").select("*").eq("id", str(module_id)).execute()
+        mod = res.data[0] if res.data else {"id": module_id}
+    except Exception:
+        mod = {"id": module_id}
+
+    uid = str(current_user.get("id") or "")
+    lectures = _fetch_module_lectures(mod, str(module_id))
+    completed_ids = _get_completed_lecture_ids(uid, str(module_id))
+
+    return [
+        {
+            **lec,
+            "is_completed": bool(
+                lec.get("is_completed")
+                or lec.get("completed")
+                or str(lec.get("id") or "") in completed_ids
+                or str(module_id) in completed_ids
+            ),
+        }
+        for lec in lectures
+    ]
+
+
 @router.get("/{module_id}")
 def get_module_detail(module_id: str, current_user: dict = Depends(_optional_user)):
     try:
@@ -231,13 +255,20 @@ def get_module_detail(module_id: str, current_user: dict = Depends(_optional_use
     enriched_lectures = []
     for lec in lectures:
         lid = str(lec.get("id") or "")
-        is_done = bool(lec.get("is_completed") or lec.get("completed") or (lid in completed_ids))
+        is_done = bool(
+            lec.get("is_completed")
+            or lec.get("completed")
+            or lid in completed_ids
+            or str(module_id) in completed_ids
+        )
         enriched_lectures.append({**lec, "is_completed": is_done, "completed": is_done})
 
     questions = _fetch_module_questions(str(module_id))
+    mod_completed = any(l["is_completed"] for l in enriched_lectures)
 
     return {
         **mod,
+        "is_completed": mod_completed,
         "lectures": enriched_lectures,
         "completed_lecture_ids": list(completed_ids),
         "questions": questions,
