@@ -2,17 +2,33 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
-function getStoredStudentName() {
+function getStoredProfile() {
   try {
-    const rawUser = localStorage.getItem("user");
-    if (rawUser) {
-      const parsed = JSON.parse(rawUser);
-      if (parsed?.full_name) return parsed.full_name;
-    }
+    const raw = localStorage.getItem("user");
+    if (raw) return JSON.parse(raw);
   } catch {
-    // Ignore storage parse errors
+    // Ignore storage parse error
   }
-  return "Asapu Harshith Kumar";
+  return {};
+}
+
+function extractPassedModuleIds(attempts) {
+  const ids = new Set();
+  if (!Array.isArray(attempts)) return ids;
+  attempts.forEach((a) => {
+    const score = Number(a?.score ?? 0);
+    const total = Number(a?.total_questions ?? 5);
+    const pct =
+      a?.percentage != null
+        ? Number(a.percentage)
+        : total > 0
+        ? Math.round((score / total) * 100)
+        : 0;
+    if (a?.passed === true || pct >= 80) {
+      if (a?.module_id != null) ids.add(String(a.module_id));
+    }
+  });
+  return ids;
 }
 
 function buildStarburstPoints(cx, cy, spikes, outerR, innerR) {
@@ -29,20 +45,66 @@ function buildStarburstPoints(cx, cy, spikes, outerR, innerR) {
 }
 
 export default function Certificate() {
-  const [studentName, setStudentName] = useState(getStoredStudentName);
+  const stored = useMemo(() => getStoredProfile(), []);
+  const [studentName, setStudentName] = useState(
+    stored?.full_name || "Asapu Harshith Kumar"
+  );
+  const [rollNumber, setRollNumber] = useState(
+    stored?.roll_number || "25715A4302"
+  );
   const [courseTitle, setCourseTitle] = useState(
     "INTRODUCTION TO QUANTUM TECHNOLOGIES & APPLICATIONS"
   );
   const [awardYear, setAwardYear] = useState("2026");
 
+  const [checking, setChecking] = useState(true);
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [progressText, setProgressText] = useState("");
+
   useEffect(() => {
-    apiRequest("/auth/me")
-      .then((profile) => {
-        if (profile?.full_name) {
-          setStudentName(profile.full_name);
+    let active = true;
+
+    async function verifyEligibility() {
+      setChecking(true);
+      try {
+        const [profile, modsRes, attemptsRes] = await Promise.all([
+          apiRequest("/auth/me").catch(() => null),
+          apiRequest("/modules/").catch(() => []),
+          apiRequest("/quiz/my-attempts").catch(() => []),
+        ]);
+        if (!active) return;
+
+        if (profile?.full_name) setStudentName(profile.full_name);
+        if (profile?.roll_number) setRollNumber(profile.roll_number);
+
+        const modules = Array.isArray(modsRes) ? modsRes : [];
+        const passedIds = extractPassedModuleIds(attemptsRes);
+
+        const completedCount = modules.filter(
+          (m) =>
+            m?.is_completed ||
+            m?.completed ||
+            m?.passed ||
+            passedIds.has(String(m?.id))
+        ).length;
+
+        if (modules.length > 0 && completedCount === modules.length) {
+          setIsUnlocked(true);
+        } else {
+          setIsUnlocked(false);
+          setProgressText(
+            `You have completed ${completedCount} of ${modules.length || 3} modules.`
+          );
         }
-      })
-      .catch(() => {});
+      } finally {
+        if (active) setChecking(false);
+      }
+    }
+
+    verifyEligibility();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const sealPolygon = useMemo(() => buildStarburstPoints(183, 535, 28, 84, 77), []);
@@ -58,8 +120,51 @@ export default function Certificate() {
     return paths;
   }, []);
 
-  function handlePrintCertificate() {
-    window.print();
+  if (checking) {
+    return (
+      <div className="container">
+        <div className="card" style={{ color: "#a1a1aa" }}>
+          Verifying module completion status...
+        </div>
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <div className="container">
+        <div
+          className="card"
+          style={{
+            maxWidth: "600px",
+            margin: "40px auto",
+            textAlign: "center",
+            padding: "32px 24px",
+            borderColor: "rgba(234, 179, 8, 0.45)",
+          }}
+        >
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#eab308",
+              letterSpacing: "0.8px",
+            }}
+          >
+            CERTIFICATE LOCKED 🔒
+          </span>
+          <h2 style={{ color: "#ffffff", margin: "8px 0" }}>
+            Complete All Modules First
+          </h2>
+          <p style={{ color: "#a1a1aa", marginBottom: "20px" }}>
+            {progressText} Pass every module quiz with at least 80% to unlock your official Certificate of Achievement.
+          </p>
+          <Link to="/modules" className="btn">
+            Go to Course Modules →
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -97,7 +202,7 @@ export default function Certificate() {
         }
       `}</style>
 
-      {/* Top Controls (hidden when printing/saving PDF) */}
+      {/* Top Controls */}
       <div
         style={{
           display: "flex",
@@ -128,18 +233,18 @@ export default function Certificate() {
           <Link to="/modules" className="btn btn-secondary">
             ← Back to Modules
           </Link>
-          <button type="button" className="btn" onClick={handlePrintCertificate}>
+          <button type="button" className="btn" onClick={() => window.print()}>
             Download / Print PDF 🖨️
           </button>
         </div>
       </div>
 
-      {/* Optional Quick Name / Title Customizer */}
+      {/* Quick Details Customizer */}
       <div
         className="card"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
           gap: "12px",
           marginBottom: "20px",
         }}
@@ -181,7 +286,34 @@ export default function Certificate() {
               marginBottom: "4px",
             }}
           >
-            Course / Achievement Title
+            Roll Number
+          </label>
+          <input
+            type="text"
+            value={rollNumber}
+            onChange={(e) => setRollNumber(e.target.value)}
+            style={{
+              width: "100%",
+              padding: "8px 10px",
+              borderRadius: "6px",
+              border: "1px solid rgba(255,255,255,0.16)",
+              background: "#09090b",
+              color: "#ffffff",
+            }}
+          />
+        </div>
+
+        <div>
+          <label
+            style={{
+              display: "block",
+              fontSize: "12px",
+              color: "#eab308",
+              fontWeight: 600,
+              marginBottom: "4px",
+            }}
+          >
+            Course Title
           </label>
           <input
             type="text"
@@ -282,10 +414,8 @@ export default function Certificate() {
             </filter>
           </defs>
 
-          {/* Base Off-White Paper */}
           <rect x="0" y="0" width="1122" height="794" fill="#f7f8fa" />
 
-          {/* Subtle Guilloche Wave Lines */}
           <g opacity="0.55">
             {guillocheCurves.map((d, idx) => (
               <path key={idx} d={d} fill="none" stroke="#e2e6ed" strokeWidth="1.2" />
@@ -298,7 +428,7 @@ export default function Certificate() {
           <line x1="126" y1="0" x2="126" y2="794" stroke="#dca132" strokeWidth="2" />
           <line x1="240" y1="0" x2="240" y2="794" stroke="#dca132" strokeWidth="2" />
 
-          {/* Top-Right Metallic Gold Swoosh Under Navy Wave */}
+          {/* Top-Right Metallic Gold Swoosh */}
           <path
             d="M 675,184 C 845,134 1002,152 1122,232 L 1122,175 C 990,115 825,120 675,184 Z"
             fill="url(#goldSwooshGrad)"
@@ -311,7 +441,7 @@ export default function Certificate() {
             filter="url(#softDrop)"
           />
 
-          {/* Header Title: CERTIFICATE OF ACHIEVEMENT */}
+          {/* Header Title */}
           <text
             x="96"
             y="128"
@@ -338,11 +468,8 @@ export default function Certificate() {
 
           {/* Left Gold Rosette Medal & Ribbon Tails */}
           <g filter="url(#softDrop)">
-            {/* Left & Right V-Notched Gold Ribbon Tails */}
             <polygon points="134,585 176,585 162,718 144,694 120,712" fill="url(#ribbonTailGrad)" />
             <polygon points="190,585 232,585 246,712 222,694 204,718" fill="url(#ribbonTailGrad)" />
-
-            {/* Scalloped 28-Point Gold Rosette */}
             <polygon
               points={sealPolygon}
               fill="url(#goldSealGrad)"
@@ -366,8 +493,6 @@ export default function Certificate() {
               strokeWidth="1.3"
               strokeDasharray="3 2"
             />
-
-            {/* Rosette Text */}
             <text
               x="183"
               y="514"
@@ -403,10 +528,10 @@ export default function Certificate() {
             </text>
           </g>
 
-          {/* Right-Side Presentation Header */}
+          {/* Presentation Header */}
           <text
             x="675"
-            y="264"
+            y="260"
             textAnchor="middle"
             fill="#27272a"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -418,7 +543,7 @@ export default function Certificate() {
           </text>
           <text
             x="675"
-            y="290"
+            y="286"
             textAnchor="middle"
             fill="#3f3f46"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -430,7 +555,7 @@ export default function Certificate() {
           </text>
           <text
             x="675"
-            y="316"
+            y="312"
             textAnchor="middle"
             fill="#3f3f46"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -444,7 +569,7 @@ export default function Certificate() {
           {/* Recipient Script Name + Underline */}
           <text
             x="675"
-            y="404"
+            y="398"
             textAnchor="middle"
             fill="#18181b"
             fontFamily="'Great Vibes', Georgia, cursive"
@@ -452,12 +577,27 @@ export default function Certificate() {
           >
             {studentName || "Asapu Harshith Kumar"}
           </text>
-          <line x1="335" y1="424" x2="1015" y2="424" stroke="#27272a" strokeWidth="1.4" />
+          <line x1="335" y1="418" x2="1015" y2="418" stroke="#27272a" strokeWidth="1.4" />
+
+          {rollNumber && (
+            <text
+              x="675"
+              y="442"
+              textAnchor="middle"
+              fill="#3f3f46"
+              fontFamily="'Montserrat', Arial, sans-serif"
+              fontWeight="700"
+              fontSize="13"
+              letterSpacing="1.8"
+            >
+              ROLL NO: {String(rollNumber).toUpperCase()}
+            </text>
+          )}
 
           {/* Course Title & Institution Details */}
           <text
             x="675"
-            y="462"
+            y="474"
             textAnchor="middle"
             fill="#18181b"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -469,7 +609,7 @@ export default function Certificate() {
           </text>
           <text
             x="675"
-            y="490"
+            y="500"
             textAnchor="middle"
             fill="#52525b"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -481,7 +621,7 @@ export default function Certificate() {
           </text>
           <text
             x="675"
-            y="510"
+            y="520"
             textAnchor="middle"
             fill="#52525b"
             fontFamily="'Montserrat', Arial, sans-serif"
@@ -493,7 +633,6 @@ export default function Certificate() {
           </text>
 
           {/* Bottom Signature Lines & Dual Seal Emblems */}
-          {/* Left Signature */}
           <line x1="360" y1="652" x2="555" y2="652" stroke="#27272a" strokeWidth="1.3" />
           <text
             x="457"
@@ -521,7 +660,6 @@ export default function Certificate() {
           </text>
 
           {/* Center Dual Emblem Seals */}
-          {/* Emblem 1: Dark Laurel Verified Badge */}
           <g transform="translate(632, 646)">
             <circle cx="0" cy="0" r="24" fill="none" stroke="#27272a" strokeWidth="1.5" strokeDasharray="3 2" />
             <circle cx="0" cy="0" r="18" fill="none" stroke="#27272a" strokeWidth="1.2" />
@@ -539,7 +677,6 @@ export default function Certificate() {
             </text>
           </g>
 
-          {/* Emblem 2: Crimson Wax Laurel Seal */}
           <g transform="translate(718, 646)">
             <polygon points="-10,16 -4,16 -7,32" fill="#18181b" />
             <polygon points="4,16 10,16 7,32" fill="#18181b" />
@@ -548,7 +685,6 @@ export default function Certificate() {
             <circle cx="0" cy="0" r="11" fill="none" stroke="#fca5a5" strokeWidth="1" />
           </g>
 
-          {/* Right Signature */}
           <line x1="795" y1="652" x2="990" y2="652" stroke="#27272a" strokeWidth="1.3" />
           <text
             x="892"

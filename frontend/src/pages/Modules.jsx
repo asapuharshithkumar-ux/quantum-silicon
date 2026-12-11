@@ -2,182 +2,296 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../lib/api";
 
-const CACHE_KEY = "qs_modules_cache";
+function extractPassedModuleIds(attempts) {
+  const passedIds = new Set();
+  if (!Array.isArray(attempts)) return passedIds;
 
-export default function Modules({ profile }) {
-  const [modules, setModules] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem(CACHE_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
+  attempts.forEach((a) => {
+    const score = Number(a?.score ?? 0);
+    const total = Number(a?.total_questions ?? 5);
+    const pct =
+      a?.percentage != null
+        ? Number(a.percentage)
+        : total > 0
+        ? Math.round((score / total) * 100)
+        : 0;
+    if (a?.passed === true || pct >= 80) {
+      if (a?.module_id != null) passedIds.add(String(a.module_id));
     }
   });
-  const [loading, setLoading] = useState(() => !sessionStorage.getItem(CACHE_KEY));
+  return passedIds;
+}
+
+export default function Modules() {
+  const [modules, setModules] = useState([]);
+  const [passedIds, setPassedIds] = useState(new Set());
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
 
-    apiRequest("/modules/")
-      .then((data) => {
+    async function loadModulesAndProgress() {
+      setLoading(true);
+      setError("");
+      try {
+        const [modsRes, attemptsRes] = await Promise.all([
+          apiRequest("/modules/"),
+          apiRequest("/quiz/my-attempts").catch(() => []),
+        ]);
         if (!active) return;
-        setModules(data);
-        try {
-          sessionStorage.setItem(CACHE_KEY, JSON.stringify(data));
-        } catch {
-          // Ignore storage quota errors
-        }
-      })
-      .catch((err) => {
-        if (active && modules.length === 0) {
-          setError(err.message);
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
 
+        const list = Array.isArray(modsRes) ? modsRes : [];
+        setModules(list);
+        setPassedIds(extractPassedModuleIds(attemptsRes));
+      } catch (err) {
+        if (active) setError(err.message || "Failed to load course modules.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    loadModulesAndProgress();
     return () => {
       active = false;
     };
   }, []);
 
-  if (loading && modules.length === 0) {
-    return (
-      <div className="container">
-        <div className="modules-hero" style={{ opacity: 0.7 }}>
-          <div>
-            <div style={{ fontSize: "12px", color: "#eab308", fontWeight: 700 }}>
-              QUANTUM SILICON • SYLLABUS
-            </div>
-            <h2 style={{ margin: "6px 0", color: "#ffffff" }}>Loading curriculum modules...</h2>
-          </div>
-        </div>
-      </div>
+  const isModuleCompleted = (mod) =>
+    Boolean(
+      mod?.is_completed ||
+        mod?.completed ||
+        mod?.passed ||
+        passedIds.has(String(mod?.id))
     );
-  }
 
-  const totalVideos = modules.reduce((acc, m) => acc + (m.total_videos || 0), 0);
-  const completedVideos = modules.reduce((acc, m) => acc + (m.completed_videos || 0), 0);
-  const unlockedQuizzes = modules.filter((m) => m.quiz_unlocked).length;
-  const overallPercent = totalVideos > 0 ? Math.round((completedVideos / totalVideos) * 100) : 0;
+  const completedCount = modules.filter(isModuleCompleted).length;
+  const allCompleted = modules.length > 0 && completedCount === modules.length;
 
   return (
     <div className="container">
-      {/* Header Banner */}
-      <div className="modules-hero">
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "20px",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
         <div>
-          <div style={{ fontSize: "12px", textTransform: "uppercase", letterSpacing: "1px", color: "#eab308", fontWeight: 700 }}>
-            B.Tech ECE • Quantum Technology
-          </div>
-          <h2 style={{ margin: "6px 0 6px 0", fontSize: "26px", color: "#ffffff" }}>
-            Welcome{profile?.full_name ? `, ${profile.full_name}` : ""}
-          </h2>
-          <p style={{ margin: 0, color: "#d4d4d8", fontSize: "14px" }}>
-            {profile?.roll_number ? `Roll No: ${profile.roll_number} • ` : ""}
-            Complete module lectures to unlock assessments and ask unit-grounded doubts via AI Help Desk.
-          </p>
+          <span
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#eab308",
+              letterSpacing: "0.8px",
+            }}
+          >
+            JNTUA III B.TECH ECE • QUANTUM TECHNOLOGIES
+          </span>
+          <h2 style={{ margin: "4px 0 0 0", color: "#ffffff" }}>Course Modules</h2>
         </div>
 
-        <Link to="/help-desk" className="btn btn-success">
-          Open AI Help Desk →
-        </Link>
-      </div>
-
-      {/* Overview Stats */}
-      <div className="stats-grid">
-        <div className="stat-card">
-          <div className="stat-label">Curriculum Modules</div>
-          <div className="stat-value">{modules.length}</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Lectures Completed</div>
-          <div className="stat-value">
-            {completedVideos}{" "}
-            <span style={{ fontSize: "15px", color: "#a1a1aa", fontWeight: 500 }}>
-              / {totalVideos} ({overallPercent}%)
-            </span>
-          </div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-label">Assessments Unlocked</div>
-          <div className="stat-value">
-            {unlockedQuizzes}{" "}
-            <span style={{ fontSize: "15px", color: "#a1a1aa", fontWeight: 500 }}>
-              / {modules.length}
-            </span>
-          </div>
+        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+          <Link to="/help-desk" className="btn btn-secondary">
+            AI Help Desk ✨
+          </Link>
+          {allCompleted && (
+            <Link to="/certificate" className="btn">
+              Download Certificate 🎓
+            </Link>
+          )}
         </div>
       </div>
 
       {error && <div className="error-text">{error}</div>}
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-        <h3 style={{ margin: 0, fontSize: "19px", color: "#ffffff" }}>Course Syllabus Modules</h3>
-        <span style={{ fontSize: "13px", color: "#a1a1aa" }}>
-          Sequential video completion unlocks module quizzes
-        </span>
-      </div>
-
-      {/* Module Cards Grid */}
-      <div className="modules-grid">
-        {modules.map((mod, idx) => {
-          const pct = mod.total_videos > 0 ? Math.round((mod.completed_videos / mod.total_videos) * 100) : 0;
-          const isComplete = mod.quiz_unlocked;
-
-          return (
-            <div key={mod.id} className="module-card">
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px" }}>
-                  <span style={{ fontSize: "12px", fontWeight: 800, color: "#eab308", letterSpacing: "0.8px" }}>
-                    MODULE {String(mod.order_index || idx + 1).padStart(2, "0")}
-                  </span>
-                  <span className={`badge ${isComplete ? "badge-green" : "badge-amber"}`}>
-                    {isComplete ? "Completed ✓" : pct > 0 ? "In Progress" : "Not Started"}
-                  </span>
-                </div>
-
-                <h3 style={{ margin: "0 0 8px 0", fontSize: "18px", color: "#ffffff" }}>{mod.title}</h3>
-                <p style={{ color: "#a1a1aa", fontSize: "14px", lineHeight: 1.55, marginTop: 0, marginBottom: "18px" }}>
-                  {mod.description}
-                </p>
-              </div>
-
-              <div>
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: 600, color: "#d4d4d8" }}>
-                  <span>Lecture Progress</span>
-                  <span>
-                    {mod.completed_videos}/{mod.total_videos} Videos ({pct}%)
-                  </span>
-                </div>
-                <div className="progress-track">
-                  <div
-                    className={`progress-fill ${isComplete ? "complete" : ""}`}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-                  <Link to={`/modules/${mod.id}`} className="btn">
-                    Open Lesson
-                  </Link>
-
-                  {isComplete ? (
-                    <Link to={`/modules/${mod.id}/quiz`} className="btn btn-success">
-                      Take Quiz →
-                    </Link>
-                  ) : (
-                    <button className="btn" disabled title="Watch all module videos first">
-                      Quiz Locked
-                    </button>
-                  )}
-                </div>
-              </div>
+      {/* Course Progress & Certificate Status Card */}
+      {!loading && modules.length > 0 && (
+        <div
+          className="card"
+          style={{
+            borderColor: allCompleted
+              ? "rgba(234, 179, 8, 0.65)"
+              : "rgba(255, 255, 255, 0.12)",
+            background: allCompleted
+              ? "linear-gradient(135deg, rgba(234,179,8,0.14), rgba(24,24,27,0.95))"
+              : undefined,
+            marginBottom: "20px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "14px",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                fontSize: "12px",
+                fontWeight: 700,
+                color: allCompleted ? "#eab308" : "#a1a1aa",
+                letterSpacing: "0.6px",
+                marginBottom: "4px",
+              }}
+            >
+              {allCompleted
+                ? "COURSE COMPLETED • CERTIFICATE UNLOCKED"
+                : `COURSE PROGRESS: ${completedCount} OF ${modules.length} MODULES PASSED`}
             </div>
-          );
-        })}
-      </div>
+            <div style={{ color: "#ffffff", fontSize: "15px", fontWeight: 600 }}>
+              {allCompleted
+                ? "Congratulations! You have passed all modules and earned your Certificate of Achievement."
+                : "Pass every module quiz (80% or higher) to unlock your official Certificate of Achievement."}
+            </div>
+          </div>
+
+          {allCompleted ? (
+            <Link to="/certificate" className="btn">
+              View & Download Certificate →
+            </Link>
+          ) : (
+            <span className="badge">
+              {completedCount}/{modules.length} Completed
+            </span>
+          )}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="card" style={{ color: "#a1a1aa" }}>
+          Loading course modules...
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          {modules.map((mod, idx) => {
+            const completed = isModuleCompleted(mod);
+            const prevCompleted =
+              idx === 0 ? true : isModuleCompleted(modules[idx - 1]);
+            const unlocked = Boolean(
+              mod?.is_unlocked || mod?.unlocked || completed || prevCompleted
+            );
+
+            return (
+              <div
+                key={mod.id}
+                className="card"
+                style={{
+                  marginBottom: 0,
+                  opacity: unlocked ? 1 : 0.65,
+                  borderColor: completed
+                    ? "rgba(34, 197, 94, 0.4)"
+                    : "rgba(255, 255, 255, 0.1)",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ flex: 1, minWidth: "240px" }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        marginBottom: "6px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: "12px",
+                          fontWeight: 700,
+                          color: "#eab308",
+                        }}
+                      >
+                        UNIT {idx + 1}
+                      </span>
+                      {completed ? (
+                        <span className="badge badge-green">Passed ✓</span>
+                      ) : unlocked ? (
+                        <span className="badge">Unlocked</span>
+                      ) : (
+                        <span className="badge">Locked 🔒</span>
+                      )}
+                    </div>
+
+                    <h3 style={{ margin: "0 0 6px 0", color: "#ffffff" }}>
+                      {mod.title}
+                    </h3>
+
+                    {mod.description && (
+                      <p
+                        style={{
+                          margin: 0,
+                          fontSize: "14px",
+                          color: "#a1a1aa",
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {mod.description}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    {unlocked ? (
+                      <Link to={`/modules/${mod.id}`} className="btn">
+                        {completed ? "Review Module" : "Start Module →"}
+                      </Link>
+                    ) : (
+                      <button type="button" className="btn btn-secondary" disabled>
+                        Complete Unit {idx} First
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Bottom Certificate Callout After Completing the Last Module */}
+      {!loading && allCompleted && (
+        <div
+          className="card"
+          style={{
+            marginTop: "22px",
+            borderColor: "rgba(234, 179, 8, 0.65)",
+            textAlign: "center",
+            padding: "24px",
+          }}
+        >
+          <div
+            style={{
+              fontSize: "12px",
+              fontWeight: 700,
+              color: "#eab308",
+              letterSpacing: "1px",
+              marginBottom: "6px",
+            }}
+          >
+            ALL MODULES COMPLETED
+          </div>
+          <h3 style={{ margin: "0 0 8px 0", color: "#ffffff" }}>
+            Your Official Certificate of Achievement is Ready
+          </h3>
+          <p style={{ margin: "0 0 16px 0", color: "#a1a1aa", fontSize: "14px" }}>
+            Signed by Dr. Kante Murali, HOD • Dept. of ECE, Narayana Engineering College, Nellore
+          </p>
+          <Link to="/certificate" className="btn">
+            Open & Download Certificate 🎓
+          </Link>
+        </div>
+      )}
     </div>
   );
 }
